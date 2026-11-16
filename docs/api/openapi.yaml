@@ -816,7 +816,6 @@ components:
       additionalProperties: false
       required:
         - name
-        - model
         - dataset
         - algorithm
       properties:
@@ -846,6 +845,7 @@ components:
           $ref: '#/components/schemas/JobBackend'
         model:
           $ref: '#/components/schemas/ModelSpec'
+          description: Required for model-training algorithms; omit for GEPA prompt optimization.
         dataset:
           $ref: '#/components/schemas/DatasetSpec'
         algorithm:
