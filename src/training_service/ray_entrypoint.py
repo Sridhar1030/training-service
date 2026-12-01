@@ -348,21 +348,17 @@ class EmbeddingSFTBackend(SingleNodeTrainingBackend):
                 "loss_type='mnrl': Training Hub converts the dataset to anchor/positive "
                 "pairs without labels. Use batch_sampler='no_duplicates' or omit it."
             )
+        batch_size = values.get("batch_size", 32)
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError("embedding_sft batch_size must be a positive integer.")
         effective_sampler = sampler or (
             "no_duplicates" if loss_type == "mnrl" else "group_by_label"
         )
-        if effective_sampler == "group_by_label":
-            batch_size = values.get("batch_size", 32)
-            if (
-                isinstance(batch_size, bool)
-                or not isinstance(batch_size, int)
-                or batch_size < 4
-                or batch_size % 2
-            ):
-                raise ValueError(
-                    "embedding_sft batch_size must be an even integer >= 4 when "
-                    "batch_sampler='group_by_label' (the default for triplet losses)."
-                )
+        if effective_sampler == "group_by_label" and (batch_size < 4 or batch_size % 2):
+            raise ValueError(
+                "embedding_sft batch_size must be an even integer >= 4 when "
+                "batch_sampler='group_by_label' (the default for triplet losses)."
+            )
         return values
 
 

@@ -1228,11 +1228,59 @@ def test_embedding_sft_invalid_sampler_combinations_fail_before_submission(
 
 
 @pytest.mark.parametrize(
+    "loss_type,sampler,batch_size",
+    [
+        ("mnrl", None, 0),
+        ("mnrl", "no_duplicates", -1),
+        ("mnrl", "default", 0),
+        ("batch_all_triplet", "default", -2),
+        ("batch_hard_triplet", None, -1),
+    ],
+)
+def test_embedding_sft_nonpositive_batch_size_returns_http_422_before_kubernetes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    loss_type: str,
+    sampler: str | None,
+    batch_size: int,
+) -> None:
+    _catalog_with_embedding_sft(monkeypatch, tmp_path)
+    caller_client = Mock(side_effect=AssertionError("Invalid parameters reached Kubernetes"))
+    monkeypatch.setattr(submission, "_caller_api_client", caller_client)
+    body = _sample().model_dump(mode="json", exclude_unset=True)
+    parameters = {"loss_type": loss_type, "batch_size": batch_size}
+    if sampler is not None:
+        parameters["batch_sampler"] = sampler
+    body["algorithm"] = {"name": "embedding_sft", "parameters": parameters}
+
+    response = TestClient(
+        create_app(
+            FakeAuthenticator(),
+            FakeAuthorizer(),
+            backend=submission.CodeFlareJobBackend("quay.io/example/ray:2.58.0"),
+        )
+    ).post(
+        "/api/v1/projects/team-alpha/training-jobs",
+        json=body,
+        headers={"Authorization": "Bearer caller-token"},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {
+        "code": "validation_error",
+        "message": "embedding_sft batch_size must be a positive integer.",
+    }
+    caller_client.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "parameters",
     [
         {"loss_type": "batch_all_triplet", "batch_size": 4},
         {"loss_type": "batch_hard_triplet", "batch_size": 6},
         {"loss_type": "mnrl", "batch_sampler": "no_duplicates", "batch_size": 2},
+        {"loss_type": "mnrl", "batch_sampler": "default", "batch_size": 2},
+        {"loss_type": "batch_all_triplet", "batch_sampler": "default", "batch_size": 4},
     ],
 )
 def test_embedding_sft_valid_sampler_combinations_pass_validation(
