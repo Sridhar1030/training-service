@@ -2733,10 +2733,13 @@ def test_queue_names_support_dns_subdomains(monkeypatch, mock_queue_preflight, n
         backend._submit_sync(*arguments)
         assert FakeRayJob.instances[0].kwargs["local_queue"] == name
     else:
+        caller_client = Mock(side_effect=AssertionError("Invalid queue reached Kubernetes"))
+        monkeypatch.setattr(submission, "_caller_api_client", caller_client)
         with pytest.raises(ApiError) as error:
             backend._submit_sync(*arguments)
         assert error.value.status_code == 422
         assert "queue_name" in error.value.message
+        caller_client.assert_not_called()
         mock_queue_preflight.assert_not_called()
         assert FakeRayJob.instances == []
 

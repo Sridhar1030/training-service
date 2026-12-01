@@ -40,7 +40,7 @@ from training_service.kubernetes_client import (
     describe_not_found,
     validate_names,
 )
-from training_service.kueue_preflight import resolve_local_queue
+from training_service.kueue_preflight import resolve_local_queue, valid_queue_name
 from training_service.log_config import LogBackendConfig, LogBackendResolver
 from training_service.logs import CodeFlareLogClient, LogClient, logs_not_found, logs_unavailable
 from training_service.metrics import reservation as metrics_reservations
@@ -56,7 +56,6 @@ _LOG = logging.getLogger(__name__)
 _K8S_TIMEOUT_SECONDS = 10
 _ANNOTATION_SUBMISSION = "training.rhoai.io/submission"
 _ANNOTATION_SUBMITTER = "training.rhoai.io/submitted-by"
-_NAME_PATTERN = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 _CPU_PATTERN = re.compile(r"^(?:[1-9][0-9]*|[1-9][0-9]*m|0\.0*[1-9][0-9]*)$")
 _MEMORY_PATTERN = re.compile(r"^[1-9][0-9]*(?:Ki|Mi|Gi|Ti|K|M|G|T)$")
 _GPU_TYPES = frozenset({"nvidia.com/gpu", "amd.com/gpu", "intel.com/gpu"})
@@ -220,10 +219,8 @@ def _validate_request(
     parameters = validate_algorithm_parameters(
         request.algorithm.name, request.algorithm.parameters, runtime_image
     )
-    if request.queue_name is not None and (
-        len(request.queue_name) > 63 or not _NAME_PATTERN.fullmatch(request.queue_name)
-    ):
-        raise _invalid("queue_name must be a DNS-1123 label.")
+    if request.queue_name is not None and not valid_queue_name(request.queue_name):
+        raise _invalid("queue_name must be a DNS subdomain of at most 63 characters.")
     resources = request.resources or ResourceSpec()
     cpu = resources.cpus_per_node or "4"
     memory = resources.memory_per_node or "16Gi"

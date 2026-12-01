@@ -108,7 +108,7 @@ def test_follow_algorithm_details_and_opt_into_schema(api):
         detail = api.object(api.request("GET", summary["details_url"]))
         component_validator("AlgorithmDetails").validate(detail)
         assert "parameter_schema" not in detail
-        if summary["name"] in ALGORITHMS:
+        if summary["name"] in BASE_ALGORITHMS:
             example = detail["example_request"]
             component_validator("CreateJobRequest").validate(example)
             assert example["algorithm"]["name"] == summary["name"]
@@ -131,7 +131,7 @@ def test_follow_algorithm_details_and_opt_into_schema(api):
                 Draft202012Validator(native).validate(parameter["example"])
 
 
-@pytest.mark.parametrize("name", ALGORITHMS)
+@pytest.mark.parametrize("name", BASE_ALGORITHMS)
 def test_discovered_example_reaches_storage_lookup(api, catalog_submission, missing_job_id, name):
     detail = api.object(api.request("GET", f"{BASE}/{name}"))
     example = detail["example_request"]
