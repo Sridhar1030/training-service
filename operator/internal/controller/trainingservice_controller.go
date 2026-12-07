@@ -37,9 +37,6 @@ const (
 	// enforced by CRD validation. The platform operator owns this CR.
 	TrainingServiceInstanceName = "default-trainingservice"
 
-	trainingServicePartOf = "training-service"
-	defaultNamespace      = "opendatahub"
-
 	finalizerName = "components.platform.opendatahub.io/trainingservice-cleanup"
 
 	readyCondition     = fwapi.ConditionTypeReady
