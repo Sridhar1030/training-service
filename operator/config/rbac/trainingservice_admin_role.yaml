@@ -1,0 +1,19 @@
+# This rule teaches the cluster-scoped singleton pattern to anyone inspecting
+# the operator's RBAC; admin/viewer roles for the CRD itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: trainingservice-admin-role
+rules:
+- apiGroups:
+  - components.platform.opendatahub.io
+  resources:
+  - trainingservices
+  verbs:
+  - '*'
+- apiGroups:
+  - components.platform.opendatahub.io
+  resources:
+  - trainingservices/status
+  verbs:
+  - get

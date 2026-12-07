@@ -1,0 +1,10 @@
+# See the OWNERS spec at https://go.k8s.io/owners
+approvers:
+  - efazal
+  - vanatallin
+reviewers:
+  - efazal
+  - vanatallin
+  - ChughShilpa
+  - Sridhar1030
+  - hrathina

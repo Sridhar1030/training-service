@@ -1,0 +1,9 @@
+apiVersion: components.platform.opendatahub.io/v1alpha1
+kind: TrainingService
+metadata:
+  labels:
+    app.kubernetes.io/name: training-service-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: default-trainingservice
+spec:
+  appNamespace: opendatahub
