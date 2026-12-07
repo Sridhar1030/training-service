@@ -45,7 +45,8 @@ includes the extra.
 
 The module operator that deploys Training Service through the RHOAI
 DataScienceCluster lives in [operator/](operator/README.md). It is a separate
-Go module with its own Makefile and image.
+Go module with its own Makefile and image. It is currently a scaffold and
+does not deploy Training Service yet; use the Helm chart.
 
 ## Development
 
