@@ -1,0 +1,17 @@
+# Binaries
+bin/
+manager
+
+# Test
+*.test
+cover.out
+
+# kubebuilder
+*.tar.gz
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store

@@ -1,0 +1,6 @@
+resources:
+- trainingservice_admin_role.yaml
+- service_account.yaml
+- role.yaml
+- role_binding.yaml
+- metrics_reader_role.yaml

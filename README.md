@@ -41,6 +41,12 @@ sentence-transformers dependencies into a job-local environment if the runtime
 lacks them. This requires access to a package index until the runtime image
 includes the extra.
 
+## Operator
+
+The module operator that deploys Training Service through the RHOAI
+DataScienceCluster lives in [operator/](operator/README.md). It is a separate
+Go module with its own Makefile and image.
+
 ## Development
 
 Use Python 3.11+, [uv](https://docs.astral.sh/uv/), Helm 3, and Podman.
