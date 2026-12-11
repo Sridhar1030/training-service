@@ -42,11 +42,16 @@ Requirements: Go 1.26, podman or docker, make. Run from the `operator/` director
 
 ```bash
 make build        # build the manager binary (runs generate + vet)
-make test         # unit tests via envtest
+make test-unit    # same cluster-free unit tests as PR CI
 make lint         # golangci-lint
 make manifests    # regenerate CRDs and RBAC after API changes
 make docker-build # build the operator image
 ```
+
+Use `make test-unit` for the unit CI gate. It includes the manager command
+package and uses Go's race detector, which requires a C compiler; it does not
+download envtest assets. The broader local `make test` target regenerates
+manifests and code, prepares envtest assets, and writes a coverage report.
 
 Reference implementation for the module operator pattern:
 [trainer/rhoai/operator](https://github.com/opendatahub-io/trainer/tree/main/rhoai/operator).

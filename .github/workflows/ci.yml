@@ -13,9 +13,9 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
         with:
           enable-cache: true
 
@@ -47,11 +47,32 @@ jobs:
         with:
           version: v3.19.0
 
-      - name: Unit tests
-        run: uv run pytest
+      - name: Python unit tests
+        run: uv run --locked pytest tests/unit
 
       - name: Lint Helm chart
         run: make helm-lint
 
       - name: Render Helm manifests
         run: make helm-template
+
+  operator-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: operator/go.mod
+          cache-dependency-path: operator/go.sum
+
+      - name: Vet Go operator
+        run: make -C operator vet
+
+      - name: Lint Go operator
+        run: make -C operator lint
+
+      - name: Go operator unit tests
+        run: make -C operator test-unit

@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,6 +43,8 @@ const (
 	readyCondition     = fwapi.ConditionTypeReady
 	degradedCondition  = fwapi.ConditionTypeDegraded
 	requeueIntervalSca = 30 * time.Second
+
+	operandDeploymentFailed = "OperandDeploymentFailed"
 )
 
 // TrainingServiceReconciler reconciles a TrainingService object.
@@ -62,16 +65,16 @@ func (r *TrainingServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile drives the TrainingService component towards its desired
-// state. The operand deployment (training-service REST API, service,
-// route and RBAC) is rendered from the manifests shipped with the
-// operator image and applied into spec.appNamespace.
-//
-// SCAFFOLD NOTE: operand deployment is not implemented yet. Until it is,
-// the reconciler reports Ready=False / Degraded=False with
-// OperandDeploymentNotImplemented so the platform status surface stays
-// truthful. The implementation lives in deployOperand below.
+// Reconcile maintains the TrainingService operand and its conditions. Until
+// operand deployment is implemented, Ready stays False with reason
+// OperandDeploymentNotImplemented.
 func (r *TrainingServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	return r.reconcile(ctx, req, r.deployOperand)
+}
+
+func (r *TrainingServiceReconciler) reconcile(
+	ctx context.Context, req ctrl.Request, deploy func(context.Context, *componentsv1alpha1.TrainingService) error,
+) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("trainingservice", req.NamespacedName)
 
 	var ts componentsv1alpha1.TrainingService
@@ -100,8 +103,11 @@ func (r *TrainingServiceReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 	}
 
-	if err := r.deployOperand(ctx, &ts); err != nil {
-		setCondition(&ts, degradedCondition, metav1.ConditionTrue, "OperandDeploymentFailed", err.Error())
+	if err := deploy(ctx, &ts); err != nil {
+		const message = "Training Service operand deployment failed. The operator will retry."
+		logger.Info("Operand deployment failed; retrying", "errorType", fmt.Sprintf("%T", err))
+		setCondition(&ts, readyCondition, metav1.ConditionFalse, operandDeploymentFailed, message)
+		setCondition(&ts, degradedCondition, metav1.ConditionTrue, operandDeploymentFailed, message)
 		if statusErr := r.Status().Update(ctx, &ts); statusErr != nil {
 			return ctrl.Result{}, fmt.Errorf("updating status: %w", statusErr)
 		}
@@ -168,27 +174,35 @@ func removeFinalizer(ts *componentsv1alpha1.TrainingService) bool {
 }
 
 func setCondition(ts *componentsv1alpha1.TrainingService, condType fwapi.ConditionType, status metav1.ConditionStatus, reason, message string) {
-	now := time.Now()
 	conditions := ts.GetConditions()
-	for i := range conditions {
-		if conditions[i].Type == string(condType) {
-			if conditions[i].Status == status && conditions[i].Reason == reason && conditions[i].Message == message {
-				return
-			}
-			conditions[i].Status = status
-			conditions[i].Reason = reason
-			conditions[i].Message = message
-			conditions[i].LastTransitionTime = metav1.NewTime(now)
-			ts.SetConditions(conditions)
+	matchesType := func(condition fwapi.Condition) bool {
+		return condition.Type == string(condType)
+	}
+	if i := slices.IndexFunc(conditions, matchesType); i >= 0 {
+		// Keep the first condition's transition history and drop stale duplicates.
+		tail := slices.DeleteFunc(conditions[i+1:], matchesType)
+		length := i + 1 + len(tail)
+		condition := &conditions[i]
+		if condition.Status == status && condition.Reason == reason && condition.Message == message &&
+			condition.ObservedGeneration == ts.Generation && length == len(conditions) {
 			return
 		}
+		if condition.Status != status {
+			condition.LastTransitionTime = metav1.Now()
+		}
+		condition.Status = status
+		condition.Reason = reason
+		condition.Message = message
+		condition.ObservedGeneration = ts.Generation
+		ts.SetConditions(conditions[:length])
+		return
 	}
 	ts.SetConditions(append(conditions, fwapi.Condition{
 		Type:               string(condType),
 		Status:             status,
 		Reason:             reason,
 		Message:            message,
-		LastTransitionTime: metav1.NewTime(now),
+		LastTransitionTime: metav1.Now(),
 		ObservedGeneration: ts.Generation,
 	}))
 }
