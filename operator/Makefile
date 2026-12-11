@@ -46,6 +46,10 @@ fmt: ## Run go fmt against code.
 vet: ## Run go vet against code.
 	go vet ./...
 
+.PHONY: test-unit
+test-unit: ## Run cluster-free Go unit tests for the operator.
+	go test -count=1 ./api/... ./internal/...
+
 .PHONY: test
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e | grep -v '/cmd$$' | grep -v '/test/') -coverprofile cover.out

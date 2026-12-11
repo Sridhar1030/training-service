@@ -42,7 +42,7 @@ Requirements: Go 1.26, podman or docker, make. Run from the `operator/` director
 
 ```bash
 make build        # build the manager binary (runs generate + vet)
-make test         # unit tests via envtest
+make test-unit    # same cluster-free unit tests as PR CI
 make lint         # golangci-lint
 make manifests    # regenerate CRDs and RBAC after API changes
 make docker-build # build the operator image

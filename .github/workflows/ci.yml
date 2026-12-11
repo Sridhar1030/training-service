@@ -47,11 +47,26 @@ jobs:
         with:
           version: v3.19.0
 
-      - name: Unit tests
-        run: uv run pytest
+      - name: Python unit tests
+        run: uv run --locked pytest tests/unit
 
       - name: Lint Helm chart
         run: make helm-lint
 
       - name: Render Helm manifests
         run: make helm-template
+
+  operator-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: operator/go.mod
+          cache-dependency-path: operator/go.sum
+
+      - name: Go operator unit tests
+        run: make -C operator test-unit

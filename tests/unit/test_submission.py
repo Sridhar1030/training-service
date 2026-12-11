@@ -132,6 +132,20 @@ def test_post_authorizes_then_submits_with_verified_caller_and_202() -> None:
     ]
 
 
+def test_post_accepts_json_media_type_with_charset() -> None:
+    submitter = RecordingSubmitter()
+    response = TestClient(create_app(FakeAuthenticator(), FakeAuthorizer(), submitter)).post(
+        "/api/v1/projects/team-alpha/training-jobs",
+        content=_sample().model_dump_json(exclude_unset=True),
+        headers={
+            "Authorization": "Bearer caller-token",
+            "Content-Type": "application/json; charset=utf-8",
+        },
+    )
+    assert response.status_code == 202
+    assert len(submitter.calls) == 1
+
+
 @pytest.mark.parametrize("invalid_output", ["missing", "null", "empty"])
 def test_post_requires_persistent_output_before_submission(invalid_output: str) -> None:
     payload = _sample().model_dump(mode="json", exclude_unset=True)
@@ -281,29 +295,86 @@ def test_post_denied_or_unauthenticated_never_calls_submitter() -> None:
 
 
 @pytest.mark.parametrize(
-    "body,content_type,status_code,code",
+    ("field", "value", "message"),
     [
-        ('{"name":', "application/json", 400, "bad_request"),
-        ("not-json", "text/plain", 415, "unsupported_media_type"),
-        ("{}", "application/json", 422, "validation_error"),
+        ("name", "", "name must be at least 1 character(s)."),
+        ("name", "a" * 48, "name must be at most 47 characters."),
+        ("name", "DoNotEcho", "name has an invalid format."),
+        (
+            "resources.gpus_per_node",
+            -1,
+            "resources.gpus_per_node must be greater than or equal to 0.",
+        ),
+        ("backend", "DoNotEcho", "backend has an unsupported value."),
+        (
+            "mlflow_experiment_name",
+            False,
+            "mlflow_experiment_name must be one of these types: string, null.",
+        ),
+        ("model.DoNotEcho:field", "DoNotEcho", "Invalid value for model."),
+    ],
+)
+def test_invalid_request_fields_are_rejected_without_echoing_input(
+    field: str, value: Any, message: str
+) -> None:
+    payload = _sample().model_dump(mode="json", exclude_unset=True)
+    parent, _, key = field.rpartition(".")
+    fields = payload[parent] if parent else payload
+    fields[key] = value
+    authorizer = FakeAuthorizer()
+    submitter = RecordingSubmitter()
+    response = TestClient(create_app(FakeAuthenticator(), authorizer, submitter)).post(
+        "/api/v1/projects/team-alpha/training-jobs",
+        json=payload,
+        headers={"Authorization": "Bearer caller-token"},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == {"code": "validation_error", "message": message}
+    assert "DoNotEcho" not in response.text
+    assert authorizer.calls == []
+    assert submitter.calls == []
+
+
+@pytest.mark.parametrize(
+    "body,content_type,status_code,code,message",
+    [
+        ('{"name":', "application/json", 400, "bad_request", "Malformed JSON request body."),
+        (
+            "not-json",
+            "text/plain",
+            415,
+            "unsupported_media_type",
+            "Request body must use application/json.",
+        ),
+        ("{}", None, 415, "unsupported_media_type", "Request body must use application/json."),
+        ("{}", "application/json", 422, "validation_error", "Missing required field: name."),
+        (
+            '["DoNotEcho"]',
+            "application/json",
+            422,
+            "validation_error",
+            "Request body must be a JSON object.",
+        ),
     ],
 )
 def test_invalid_submission_uses_documented_error_envelope(
-    body: str, content_type: str, status_code: int, code: str
+    body: str, content_type: str | None, status_code: int, code: str, message: str
 ) -> None:
+    authorizer = FakeAuthorizer()
     submitter = RecordingSubmitter()
-    response = TestClient(create_app(FakeAuthenticator(), FakeAuthorizer(), submitter)).post(
+    headers = {"Authorization": "Bearer caller-token"}
+    if content_type is not None:
+        headers["Content-Type"] = content_type
+    response = TestClient(create_app(FakeAuthenticator(), authorizer, submitter)).post(
         "/api/v1/projects/team-alpha/training-jobs",
         content=body,
-        headers={
-            "Authorization": "Bearer caller-token",
-            "Content-Type": content_type,
-        },
+        headers=headers,
     )
     assert response.status_code == status_code
-    assert response.json()["code"] == code
     ErrorResponse.model_validate(response.json())
-    assert "message" in response.json()
+    assert response.json() == {"code": code, "message": message}
+    assert authorizer.calls == []
     assert submitter.calls == []
 
 

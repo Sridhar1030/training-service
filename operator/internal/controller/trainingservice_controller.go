@@ -62,15 +62,7 @@ func (r *TrainingServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// Reconcile drives the TrainingService component towards its desired
-// state. The operand deployment (training-service REST API, service,
-// route and RBAC) is rendered from the manifests shipped with the
-// operator image and applied into spec.appNamespace.
-//
-// SCAFFOLD NOTE: operand deployment is not implemented yet. Until it is,
-// the reconciler reports Ready=False / Degraded=False with
-// OperandDeploymentNotImplemented so the platform status surface stays
-// truthful. The implementation lives in deployOperand below.
+
 func (r *TrainingServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx).WithValues("trainingservice", req.NamespacedName)
 
@@ -168,27 +160,32 @@ func removeFinalizer(ts *componentsv1alpha1.TrainingService) bool {
 }
 
 func setCondition(ts *componentsv1alpha1.TrainingService, condType fwapi.ConditionType, status metav1.ConditionStatus, reason, message string) {
-	now := time.Now()
 	conditions := ts.GetConditions()
 	for i := range conditions {
-		if conditions[i].Type == string(condType) {
-			if conditions[i].Status == status && conditions[i].Reason == reason && conditions[i].Message == message {
-				return
-			}
-			conditions[i].Status = status
-			conditions[i].Reason = reason
-			conditions[i].Message = message
-			conditions[i].LastTransitionTime = metav1.NewTime(now)
-			ts.SetConditions(conditions)
+		condition := &conditions[i]
+		if condition.Type != string(condType) {
+			continue
+		}
+		if condition.Status == status && condition.Reason == reason && condition.Message == message &&
+			condition.ObservedGeneration == ts.Generation {
 			return
 		}
+		if condition.Status != status {
+			condition.LastTransitionTime = metav1.Now()
+		}
+		condition.Status = status
+		condition.Reason = reason
+		condition.Message = message
+		condition.ObservedGeneration = ts.Generation
+		ts.SetConditions(conditions)
+		return
 	}
 	ts.SetConditions(append(conditions, fwapi.Condition{
 		Type:               string(condType),
 		Status:             status,
 		Reason:             reason,
 		Message:            message,
-		LastTransitionTime: metav1.NewTime(now),
+		LastTransitionTime: metav1.Now(),
 		ObservedGeneration: ts.Generation,
 	}))
 }
