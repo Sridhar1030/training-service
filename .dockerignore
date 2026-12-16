@@ -10,7 +10,8 @@ docs/*
 !docs/api
 docs/api/*
 !docs/api/openapi.yaml
-charts
+operator/bin
+operator/cover.out
 *.md
 !README.md
 .idea

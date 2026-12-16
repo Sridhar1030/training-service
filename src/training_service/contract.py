@@ -25,10 +25,10 @@ def load_contract() -> dict[str, Any]:
     return result
 
 
-def contract_document() -> dict[str, Any]:
+def contract_document(root_path: str = "") -> dict[str, Any]:
     """Preserve reviewed schemas/examples while targeting this deployment."""
     document = deepcopy(load_contract())
-    document["servers"] = [{"url": "/api/v1"}]
+    document["servers"] = [{"url": root_path.rstrip("/") + "/api/v1"}]
     return document
 
 

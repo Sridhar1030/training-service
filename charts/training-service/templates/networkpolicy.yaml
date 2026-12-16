@@ -1,0 +1,37 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "training-service.fullname" . }}
+  labels:
+    {{- include "training-service.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "training-service.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  # The API needs the Kubernetes API, Ray gateway, model/dataset services and
+  # configured storage. Explicit outbound access follows the platform contract.
+  egress:
+    - {}
+  {{- if or .Values.gateway.enabled .Values.networkPolicy.ingressFrom }}
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+      from:
+        {{- if .Values.gateway.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.gateway.namespace | quote }}
+          podSelector:
+            matchLabels:
+              gateway.networking.k8s.io/gateway-name: {{ .Values.gateway.name | quote }}
+        {{- end }}
+        {{- with .Values.networkPolicy.ingressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- end }}

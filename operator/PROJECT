@@ -13,11 +13,11 @@ repo: github.com/opendatahub-io/training-service/operator
 resources:
 - api:
     crdVersion: v1
-    namespaced: true
+    namespaced: false
   controller: true
   domain: platform.opendatahub.io
   group: components
   kind: TrainingService
-  path: github.com/opendatahub-io/training-service/operator/api/v1alpha1
-  version: v1alpha1
+  path: github.com/opendatahub-io/training-service/operator/api/v1beta1
+  version: v1beta1
 version: "3"

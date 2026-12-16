@@ -1,0 +1,32 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: training-service-operator
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "training-service-operator.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: training-service-operator
+  policyTypes: [Ingress, Egress]
+  # Kubernetes API, platform dependency discovery and TLS-profile watches.
+  egress:
+    - {}
+  {{- if .Values.metrics.enabled }}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [openshift-monitoring, openshift-user-workload-monitoring]
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8443
+  {{- else }}
+  ingress: []
+  {{- end }}

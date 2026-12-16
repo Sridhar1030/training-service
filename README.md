@@ -43,10 +43,10 @@ includes the extra.
 
 ## Operator
 
-The module operator that deploys Training Service through the RHOAI
-DataScienceCluster lives in [operator/](operator/README.md). It is a separate
-Go module with its own Makefile and image. It is currently a scaffold and
-does not deploy Training Service yet; use the Helm chart.
+The module operator lives in [operator/](operator/README.md), with its own Go
+module, bootstrap Helm chart and image. It reuses the service chart to manage
+the API, catalog discovery, RBAC and shared Gateway exposure at `/training`.
+Platform DataScienceCluster integration is tracked separately in RHAI-136156.
 
 ## Development
 

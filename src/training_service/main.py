@@ -1,6 +1,7 @@
 """FastAPI application entry point."""
 
 import logging
+import os
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -102,6 +103,8 @@ def create_app(
         description=contract["info"]["description"],
         swagger_ui_parameters={"persistAuthorization": False},
         lifespan=lifespan,
+        root_path=os.getenv("TRAINING_SERVICE_ROOT_PATH", ""),
+        root_path_in_servers=False,
     )
 
     application.state.log_stream_timeout_seconds = log_stream_timeout_seconds()
@@ -115,7 +118,9 @@ def create_app(
     async def require_json_submission(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        if request.method == "POST" and _SUBMISSION_PATH.fullmatch(request.url.path):
+        if request.method == "POST" and _SUBMISSION_PATH.fullmatch(
+            request.url.path.removeprefix(request.scope.get("root_path", ""))
+        ):
             media_type = request.headers.get("content-type", "").partition(";")[0].lower()
             if media_type != "application/json":
                 return JSONResponse(
@@ -156,7 +161,9 @@ def create_app(
                     "Malformed JSON request body."
                     if malformed_json
                     else _submission_validation_message(error.body)
-                    if _SUBMISSION_PATH.fullmatch(request.url.path)
+                    if _SUBMISSION_PATH.fullmatch(
+                        request.url.path.removeprefix(request.scope.get("root_path", ""))
+                    )
                     else "Request does not match the API contract."
                 ),
             },
@@ -164,7 +171,7 @@ def create_app(
 
     for router in (discovery_router, observability_router, jobs_router):
         application.include_router(router, prefix="/api/v1")
-    application.openapi = contract_document  # type: ignore[method-assign]
+    application.openapi = lambda: contract_document(application.root_path)  # type: ignore[method-assign]
 
     @application.get("/healthz", include_in_schema=False)
     def health() -> dict[str, str]:

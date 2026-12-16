@@ -18,70 +18,23 @@ package v1alpha1
 
 import (
 	fwapi "github.com/opendatahub-io/odh-platform-utilities/framework/api"
-	corev1 "k8s.io/api/core/v1"
+	v1beta1 "github.com/opendatahub-io/training-service/operator/api/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// ServiceResources configures the container resources of a service
-// deployed by the operator (for example the training-service REST API).
-type ServiceResources struct {
-	Name string `json:"name"`
-
-	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
-}
-
-// ExposureType controls how the Training API REST surface is reachable.
-type ExposureType string
+// Legacy API aliases share the beta wire schema for None conversion.
+type TrainingServiceSpec = v1beta1.TrainingServiceSpec
+type TrainingServiceStatus = v1beta1.TrainingServiceStatus
+type ServiceResources = v1beta1.ServiceResources
+type ExposureType = v1beta1.ExposureType
 
 const (
-	// ExposureRoute exposes the API through an OpenShift Route fronted by
-	// the oauth-proxy sidecar. Clients authenticate with their cluster
-	// bearer token (for example `oc whoami -t`). Default.
-	ExposureRoute ExposureType = "Route"
-	// ExposureCluster keeps the API reachable only inside the cluster
-	// (in-cluster consumers such as the dashboard backend). No Route is
-	// created.
-	ExposureCluster ExposureType = "Cluster"
+	ExposureGateway = v1beta1.ExposureGateway
+	ExposureCluster = v1beta1.ExposureCluster
 )
 
-// TrainingServiceSpec defines the desired state of the TrainingService
-// component: the operational configuration of the Training API service
-// deployment owned by this operator.
-//
-// Note: the TrainingService CR is a configuration singleton. It does not
-// represent a training job. Users submit training jobs through the
-// Training API REST surface; the service fans out to the configured
-// training backends (RayJob today, TrainJob in the future), which remain
-// owned by their respective operators.
-type TrainingServiceSpec struct {
-	// appNamespace is the namespace where the Training API operand is
-	// deployed. Defaults to "opendatahub" when omitted.
-	AppNamespace string `json:"appNamespace,omitempty"`
-
-	// +optional
-	FeatureGates map[string]bool `json:"featureGates,omitempty"`
-
-	// exposure controls how the Training API REST surface is reachable.
-	// Route (default): OpenShift Route + oauth-proxy, bearer-token auth
-	// against the cluster identity. Cluster: in-cluster only, no Route.
-	// +optional
-	// +kubebuilder:validation:Enum=Route;Cluster
-	// +kubebuilder:default=Route
-	Exposure ExposureType `json:"exposure,omitempty"`
-
-	// +optional
-	Service []ServiceResources `json:"service,omitempty"`
-}
-
-// TrainingServiceStatus defines the observed state of the TrainingService
-// component. It embeds the common platform status and release status so
-// the operator integrates with the ODH platform reporting.
-type TrainingServiceStatus struct {
-	fwapi.Status                 `json:",inline"`
-	fwapi.ComponentReleaseStatus `json:",inline"`
-}
-
 // +kubebuilder:object:root=true
+// +kubebuilder:deprecatedversion:warning="TrainingService v1alpha1 is deprecated; use v1beta1"
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:validation:XValidation:rule="self.metadata.name == 'default-trainingservice'",message="TrainingService must be named 'default-trainingservice'"

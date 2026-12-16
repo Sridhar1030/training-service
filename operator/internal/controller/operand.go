@@ -1,251 +1,284 @@
-/*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
-
 package controller
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
-	"os"
+	"io"
+	"sort"
 	"strings"
 
+	"helm.sh/helm/v3/pkg/chart/loader"
+	"helm.sh/helm/v3/pkg/chartutil"
+	"helm.sh/helm/v3/pkg/engine"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	yamlutil "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/yaml"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	componentsv1alpha1 "github.com/opendatahub-io/training-service/operator/api/v1alpha1"
-	operandmanifests "github.com/opendatahub-io/training-service/operator/manifests"
+	components "github.com/opendatahub-io/training-service/operator/api/v1beta1"
 )
-
-// operandFS is the embedded operand manifest tree (see operator/manifests).
-var operandFS = operandmanifests.FS
 
 const (
-	fieldManager = "training-service-operator"
-
-	relatedImageServiceEnv    = "RELATED_IMAGE_TRAINING_SERVICE"
-	relatedImageOAuthProxyEnv = "RELATED_IMAGE_OAUTH_PROXY"
-
-	defaultServiceImage    = "quay.io/modh/training-service:0.1.0"
-	defaultOAuthProxyImage = "quay.io/openshift/origin-oauth-proxy:latest"
-
-	operandName = "training-service"
-
-	// defaultNamespace mirrors the platform applications namespace used
-	// when spec.appNamespace is omitted.
-	defaultNamespace = "opendatahub"
+	kindClusterRole        = "ClusterRole"
+	kindClusterRoleBinding = "ClusterRoleBinding"
+	kindHTTPRoute          = "HTTPRoute"
 )
 
-// applyOperand renders the embedded manifests and applies them into
-// spec.appNamespace with server-side apply. Returns the operand
-// Deployment so the caller can watch its availability.
-func (r *TrainingServiceReconciler) applyOperand(ctx context.Context, ts *componentsv1alpha1.TrainingService) (*appsv1.Deployment, error) {
-	logger := log.FromContext(ctx)
-
-	namespace := ts.Spec.AppNamespace
-	if namespace == "" {
-		namespace = defaultNamespace
+// renderOperand renders the existing chart packaged in the operator image.
+// No chart downloads, Helm releases or external Helm executable are required.
+func (r *TrainingServiceReconciler) renderOperand(ts *components.TrainingService, cfg *operandConfig) ([]*unstructured.Unstructured, string, error) {
+	path := r.ChartPath
+	if path == "" {
+		path = defaultChartPath
 	}
-
-	files := operandFiles("base")
-	if exposureOf(ts) == componentsv1alpha1.ExposureRoute {
-		// The Route is the only extra object in the overlay; base files
-		// are already collected above.
-		files = append(files, "overlays/route/route.yaml")
+	chart, err := loader.Load(path)
+	if err != nil {
+		return nil, "", fmt.Errorf("loading operand Helm chart: %w", err)
 	}
-
-	images := map[string]string{
-		"training-service": envOrDefault(relatedImageServiceEnv, defaultServiceImage),
-		"oauth-proxy":      envOrDefault(relatedImageOAuthProxyEnv, defaultOAuthProxyImage),
+	values, err := cfg.values(ts)
+	if err != nil {
+		return nil, "", err
 	}
-
-	var deployment *appsv1.Deployment
-	for _, file := range files {
-		raw, err := operandFS.ReadFile(file)
+	renderedValues, err := chartutil.ToRenderValues(chart, values, chartutil.ReleaseOptions{Name: operandName, Namespace: cfg.namespace, Revision: 1, IsInstall: true}, chartutil.DefaultCapabilities)
+	if err != nil {
+		return nil, "", fmt.Errorf("preparing chart values: %w", err)
+	}
+	var rendered map[string]string
+	if r.KubeConfig != nil {
+		// Preserve lookup for optional Kueue namespace-scoped RBAC.
+		rendered, err = engine.RenderWithClient(chart, renderedValues, r.KubeConfig)
+	} else {
+		rendered, err = engine.Render(chart, renderedValues)
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("rendering operand Helm chart: %w", err)
+	}
+	paths := make([]string, 0, len(rendered))
+	for name := range rendered {
+		paths = append(paths, name)
+	}
+	sort.Strings(paths)
+	var objects []*unstructured.Unstructured
+	for _, path := range paths {
+		if !strings.HasSuffix(path, ".yaml") && !strings.HasSuffix(path, ".yml") {
+			continue
+		}
+		docs, err := decodeYAMLDocs([]byte(rendered[path]))
 		if err != nil {
-			return nil, fmt.Errorf("reading embedded manifest %s: %w", file, err)
+			return nil, "", fmt.Errorf("decoding %s: %w", path, err)
 		}
-		objs, err := decodeYAMLDocs(raw)
-		if err != nil {
-			return nil, fmt.Errorf("decoding manifest %s: %w", file, err)
-		}
-		for _, obj := range objs {
-			prepareOperandObject(obj, ts, namespace, images)
-			if err := r.Patch(ctx, obj, client.Apply, client.FieldOwner(fieldManager), client.ForceOwnership); err != nil {
-				return nil, fmt.Errorf("applying %s %s/%s: %w", obj.GetKind(), obj.GetNamespace(), obj.GetName(), err)
+		for _, obj := range docs {
+			if err := prepareOperandObject(obj, ts, cfg.namespace, r.Scheme); err != nil {
+				return nil, "", err
 			}
-			logger.V(1).Info("operand applied", "kind", obj.GetKind(), "name", obj.GetName(), "namespace", obj.GetNamespace())
-			if obj.GetKind() == "Deployment" {
-				d := &appsv1.Deployment{}
-				if err := runtime.DefaultUnstructuredConverter.FromUnstructured(obj.Object, d); err != nil {
-					return nil, fmt.Errorf("converting Deployment: %w", err)
-				}
-				deployment = d
-			}
+			objects = append(objects, obj)
 		}
 	}
-	return deployment, nil
+	priority := map[string]int{"ServiceAccount": 0, "ConfigMap": 0, kindClusterRole: 1, "Role": 1, kindClusterRoleBinding: 2, "RoleBinding": 2, "NetworkPolicy": 3, "Service": 4, "Deployment": 5, kindHTTPRoute: 6}
+	sort.SliceStable(objects, func(i, j int) bool { return priority[objects[i].GetKind()] < priority[objects[j].GetKind()] })
+	return objects, chart.Metadata.AppVersion, nil
 }
 
-// operandReady reports whether the operand Deployment is available.
+func decodeYAMLDocs(raw []byte) ([]*unstructured.Unstructured, error) {
+	decoder := yamlutil.NewYAMLOrJSONDecoder(bytes.NewReader(raw), 4096)
+	var objects []*unstructured.Unstructured
+	for {
+		obj := &unstructured.Unstructured{}
+		if err := decoder.Decode(&obj.Object); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, err
+		}
+		if len(obj.Object) != 0 && obj.GetKind() != "" {
+			objects = append(objects, obj)
+		}
+	}
+	return objects, nil
+}
+
+func reference(obj *unstructured.Unstructured) components.ResourceReference {
+	return components.ResourceReference{APIVersion: obj.GetAPIVersion(), Kind: obj.GetKind(), Namespace: obj.GetNamespace(), Name: obj.GetName()}
+}
+
+func objectFor(ref components.ResourceReference) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetAPIVersion(ref.APIVersion)
+	obj.SetKind(ref.Kind)
+	obj.SetName(ref.Name)
+	obj.SetNamespace(ref.Namespace)
+	return obj
+}
+
+func allowedOperandKind(kind string) bool {
+	switch kind {
+	case "Deployment", "Service", "ServiceAccount", "ConfigMap", "NetworkPolicy", "Role", "RoleBinding", kindClusterRole, kindClusterRoleBinding, kindHTTPRoute:
+		return true
+	default:
+		return false
+	}
+}
+
+func prepareOperandObject(obj *unstructured.Unstructured, ts *components.TrainingService, namespace string, scheme *runtime.Scheme) error {
+	if !allowedOperandKind(obj.GetKind()) {
+		return fmt.Errorf("unsupported installation resource %s", obj.GetKind())
+	}
+	if obj.GetKind() == kindClusterRole || obj.GetKind() == kindClusterRoleBinding {
+		obj.SetNamespace("")
+	} else if obj.GetNamespace() == "" {
+		obj.SetNamespace(namespace)
+	}
+	labels := obj.GetLabels()
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	labels[partOfLabel], labels[ownerUIDLabel] = operandName, string(ts.UID)
+	labels["app.kubernetes.io/managed-by"] = fieldManager
+	obj.SetLabels(labels)
+	return controllerutil.SetControllerReference(ts, obj, scheme)
+}
+
+func (r *TrainingServiceReconciler) applyObjects(ctx context.Context, ts *components.TrainingService, objects []*unstructured.Unstructured) error {
+	for _, obj := range objects {
+		live := objectFor(reference(obj))
+		err := r.reader().Get(ctx, client.ObjectKeyFromObject(obj), live)
+		if err != nil && !isMissing(err) {
+			return fmt.Errorf("checking %s %s ownership: %w", obj.GetKind(), obj.GetName(), err)
+		}
+		if err == nil && !metav1.IsControlledBy(live, ts) {
+			return fmt.Errorf("refusing to adopt %s %s/%s owned outside this TrainingService", obj.GetKind(), obj.GetNamespace(), obj.GetName())
+		}
+		if err := r.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(fieldManager), client.ForceOwnership); err != nil {
+			return fmt.Errorf("applying %s %s/%s: %w", obj.GetKind(), obj.GetNamespace(), obj.GetName(), err)
+		}
+	}
+	return nil
+}
+
+// deleteOwned checks both module ownership and the object's live UID. Inventory
+// is limited to installation resources; it cannot target jobs or user data.
+func (r *TrainingServiceReconciler) deleteOwned(ctx context.Context, ts *components.TrainingService, ref components.ResourceReference) (bool, error) {
+	if !allowedOperandKind(ref.Kind) {
+		return false, fmt.Errorf("inventory contains unsupported kind %s", ref.Kind)
+	}
+	obj := objectFor(ref)
+	err := r.reader().Get(ctx, client.ObjectKeyFromObject(obj), obj)
+	if isMissing(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !metav1.IsControlledBy(obj, ts) {
+		return true, nil
+	}
+	if obj.GetDeletionTimestamp().IsZero() {
+		uid := obj.GetUID()
+		if err := r.Delete(ctx, obj, client.Preconditions{UID: &uid}); err != nil && !isMissing(err) {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+func (r *TrainingServiceReconciler) prune(ctx context.Context, ts *components.TrainingService, keep []components.ResourceReference) (bool, error) {
+	done := true
+	for _, ref := range ts.Status.Inventory {
+		found := false
+		for _, desired := range keep {
+			if desired == ref {
+				found = true
+				break
+			}
+		}
+		if found {
+			continue
+		}
+		deleted, err := r.deleteOwned(ctx, ts, ref)
+		if err != nil {
+			return false, fmt.Errorf("removing %s %s/%s: %w", ref.Kind, ref.Namespace, ref.Name, err)
+		}
+		done = done && deleted
+	}
+	return done, nil
+}
+
+func mergeInventory(old, desired []components.ResourceReference) []components.ResourceReference {
+	result := append([]components.ResourceReference(nil), old...)
+	for _, ref := range desired {
+		found := false
+		for _, existing := range result {
+			if existing == ref {
+				found = true
+				break
+			}
+		}
+		if !found {
+			result = append(result, ref)
+		}
+	}
+	return result
+}
+
 func operandReady(ctx context.Context, r *TrainingServiceReconciler, namespace string) (bool, string, error) {
 	var deployment appsv1.Deployment
-	if err := r.Get(ctx, types.NamespacedName{Namespace: namespace, Name: operandName}, &deployment); err != nil {
+	if err := r.reader().Get(ctx, types.NamespacedName{Namespace: namespace, Name: operandName}, &deployment); err != nil {
+		if isMissing(err) {
+			return false, "Waiting for the operand Deployment", nil
+		}
 		return false, "", err
 	}
-	for _, c := range deployment.Status.Conditions {
-		if c.Type == appsv1.DeploymentAvailable && c.Status == "True" {
+	desired := int32(1)
+	if deployment.Spec.Replicas != nil {
+		desired = *deployment.Spec.Replicas
+	}
+	if desired < 1 || deployment.Status.ObservedGeneration < deployment.Generation || deployment.Status.UpdatedReplicas != desired || deployment.Status.ReadyReplicas != desired || deployment.Status.AvailableReplicas != desired || deployment.Status.Replicas != desired {
+		return false, "Waiting for the current Deployment rollout to complete", nil
+	}
+	for _, condition := range deployment.Status.Conditions {
+		if condition.Type == appsv1.DeploymentAvailable && condition.Status == "True" {
 			return true, "", nil
 		}
 	}
-	reason := "DeploymentProgressing"
-	for _, c := range deployment.Status.Conditions {
-		if c.Type == appsv1.DeploymentProgressing && c.Message != "" {
-			reason = c.Message
-			break
-		}
-	}
-	return false, reason, nil
+	return false, "Waiting for an available operand Deployment", nil
 }
 
-func exposureOf(ts *componentsv1alpha1.TrainingService) componentsv1alpha1.ExposureType {
-	if ts.Spec.Exposure == componentsv1alpha1.ExposureCluster {
-		return componentsv1alpha1.ExposureCluster
+func (r *TrainingServiceReconciler) gatewayReady(ctx context.Context, cfg *operandConfig) (bool, string, error) {
+	if !cfg.gateway {
+		return true, "", nil
 	}
-	return componentsv1alpha1.ExposureRoute
-}
-
-// operandFiles lists manifest files under dir in the embedded FS.
-func operandFiles(dir string) []string {
-	var files []string
-	entries, err := operandFS.ReadDir(dir)
-	if err != nil {
-		return files
+	var route gatewayv1.HTTPRoute
+	if err := r.reader().Get(ctx, types.NamespacedName{Namespace: cfg.namespace, Name: operandName}, &route); err != nil {
+		if isMissing(err) {
+			return false, "Waiting for the Training API HTTPRoute", nil
+		}
+		return false, "", err
 	}
-	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".yaml") && e.Name() != "kustomization.yaml" {
-			files = append(files, dir+"/"+e.Name())
-		}
-	}
-	return files
-}
-
-// decodeYAMLDocs splits a multi-doc YAML stream into unstructured objects.
-func decodeYAMLDocs(raw []byte) ([]*unstructured.Unstructured, error) {
-	var objs []*unstructured.Unstructured
-	scanner := bufio.NewScanner(bytes.NewReader(raw))
-	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
-	var doc bytes.Buffer
-	flush := func() error {
-		content := bytes.TrimSpace(doc.Bytes())
-		doc.Reset()
-		if len(content) == 0 || string(content) == "---" {
-			return nil
-		}
-		u := &unstructured.Unstructured{}
-		if err := yaml.Unmarshal(content, u); err != nil {
-			return err
-		}
-		if u.Object != nil && u.GetKind() != "" {
-			objs = append(objs, u)
-		}
-		return nil
-	}
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if bytes.Equal(bytes.TrimSpace(line), []byte("---")) {
-			if err := flush(); err != nil {
-				return nil, err
-			}
+	for _, parent := range route.Status.Parents {
+		if string(parent.ParentRef.Name) != cfg.gatewayName || parent.ParentRef.Namespace == nil || string(*parent.ParentRef.Namespace) != cfg.gatewayNamespace {
 			continue
 		}
-		doc.Write(line)
-		doc.WriteByte('\n')
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	if err := flush(); err != nil {
-		return nil, err
-	}
-	return objs, nil
-}
-
-// prepareOperandObject sets the target namespace, owner reference and
-// image overrides on a rendered operand object before it is applied.
-func prepareOperandObject(obj *unstructured.Unstructured, ts *componentsv1alpha1.TrainingService, namespace string, images map[string]string) {
-	// Cluster-scoped operand objects (ClusterRoleBinding) keep their scope.
-	if obj.GetKind() != "ClusterRoleBinding" {
-		obj.SetNamespace(namespace)
-	}
-
-	obj.SetOwnerReferences([]metav1.OwnerReference{
-		{
-			APIVersion:         componentsv1alpha1.GroupVersion.String(),
-			Kind:               "TrainingService",
-			Name:               ts.Name,
-			UID:                ts.UID,
-			Controller:         boolPtr(true),
-			BlockOwnerDeletion: boolPtr(true),
-		},
-	})
-
-	// Replace container images with RELATED_IMAGE_* overrides.
-	containers, found, err := unstructured.NestedSlice(obj.Object, "spec", "template", "spec", "containers")
-	if err != nil || !found {
-		return
-	}
-	for i, c := range containers {
-		cm, ok := c.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		name, _, _ := unstructured.NestedString(cm, "name")
-		if image, ok := images[name]; ok {
-			cm["image"] = image
-			containers[i] = cm
-		}
-	}
-	_ = unstructured.SetNestedSlice(obj.Object, containers, "spec", "template", "spec", "containers")
-
-	// The TokenReview ClusterRoleBinding subject namespace must follow
-	// the operand namespace.
-	if obj.GetKind() == "ClusterRoleBinding" {
-		if subjects, found, err := unstructured.NestedSlice(obj.Object, "subjects"); err == nil && found && len(subjects) > 0 {
-			if subject, ok := subjects[0].(map[string]interface{}); ok {
-				subject["namespace"] = namespace
-				subjects[0] = subject
-				_ = unstructured.SetNestedSlice(obj.Object, subjects, "subjects")
+		accepted, resolved := false, false
+		for _, condition := range parent.Conditions {
+			if condition.ObservedGeneration < route.Generation || condition.Status != metav1.ConditionTrue {
+				continue
+			}
+			if condition.Type == "Accepted" {
+				accepted = true
+			}
+			if condition.Type == "ResolvedRefs" {
+				resolved = true
 			}
 		}
+		if accepted && resolved {
+			return true, "", nil
+		}
 	}
+	return false, "Waiting for the shared Gateway to accept the HTTPRoute and resolve its backend", nil
 }
-
-func envOrDefault(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return fallback
-}
-
-func boolPtr(b bool) *bool { return &b }
