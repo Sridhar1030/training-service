@@ -106,7 +106,10 @@ async def {{operationId}}(
     implementation = Base{{classname}}.implementation()
     {{#vendorExtensions.x-submission-context}}
     result = await implementation.{{operationId}}({{#allParams}}{{>impl_argument}}, {{/allParams}}{{#authMethods}}token_{{name}}=token_{{name}}, {{/authMethods}}request=request)
-    response.headers["Location"] = f"/api/v1/projects/{project}/training-jobs/{result.id}"
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    response.headers["Location"] = (
+        f"{root_path}/api/v1/projects/{project}/training-jobs/{result.id}"
+    )
     return result
     {{/vendorExtensions.x-submission-context}}
     {{^vendorExtensions.x-submission-context}}

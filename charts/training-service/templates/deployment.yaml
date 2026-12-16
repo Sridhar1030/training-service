@@ -91,7 +91,7 @@ spec:
         - name: training-service
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ default (printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion)) .Values.image.reference | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - name: http
@@ -107,6 +107,10 @@ spec:
               path: /readyz
               port: http
           env:
+            {{- if .Values.gateway.enabled }}
+            - name: TRAINING_SERVICE_ROOT_PATH
+              value: {{ .Values.gateway.pathPrefix | quote }}
+            {{- end }}
             - name: TRAINING_SERVICE_MLFLOW_ENABLED
               value: {{ .Values.mlflow.enabled | quote }}
             {{- if .Values.writableTemp.enabled }}

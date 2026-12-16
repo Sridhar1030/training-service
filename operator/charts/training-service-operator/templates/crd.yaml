@@ -1,0 +1,5 @@
+{{- if .Values.crds.install }}
+{{- $crd := .Files.Get "files/crds/components.platform.opendatahub.io_trainingservices.yaml" | fromYaml }}
+{{- $_ := set $crd.metadata.annotations "helm.sh/resource-policy" "keep" }}
+{{- toYaml $crd }}
+{{- end }}

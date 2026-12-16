@@ -440,3 +440,54 @@ def test_kueue_namespace_fields_are_yaml_strings(tmp_path, namespace):
             assert resource["metadata"]["namespace"] == namespace
         if resource["kind"].endswith("Binding"):
             assert resource["subjects"][0]["namespace"] == namespace
+
+
+def test_gateway_route_and_network_policy_use_the_same_backend(tmp_path):
+    result = render(
+        tmp_path,
+        {
+            "route": {"enabled": False},
+            "gateway": {"enabled": True, "hostname": "gateway.example.test"},
+            "networkPolicy": {"enabled": True},
+        },
+    )
+    assert result.returncode == 0, result.stderr
+    documents = list(yaml.safe_load_all(result.stdout))
+    route = next(d for d in documents if d["kind"] == "HTTPRoute")
+    policy = next(d for d in documents if d["kind"] == "NetworkPolicy")
+    deployment = next(d for d in documents if d["kind"] == "Deployment")
+    assert not any(d["kind"] == "Route" for d in documents)
+    assert route["spec"]["rules"][0]["timeouts"] == {"request": "0s", "backendRequest": "0s"}
+    assert route["spec"]["rules"][0]["matches"][0]["path"]["value"] == "/training"
+    pod_labels = deployment["spec"]["template"]["metadata"]["labels"]
+    assert all(pod_labels[k] == v for k, v in policy["spec"]["podSelector"]["matchLabels"].items())
+    assert policy["spec"]["ingress"][0]["from"] == [
+        {
+            "namespaceSelector": {
+                "matchLabels": {"kubernetes.io/metadata.name": "openshift-ingress"}
+            },
+            "podSelector": {
+                "matchLabels": {"gateway.networking.k8s.io/gateway-name": "data-science-gateway"}
+            },
+        }
+    ]
+    assert policy["spec"]["egress"] == [{}]
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"gateway": {"enabled": True}},  # Mutually exclusive with default Route.
+        {"gateway": {"pathPrefix": "/training/../other"}},
+        {"networkPolicy": {"ingressFrom": [{"podSelector": {}}]}},
+        {
+            "networkPolicy": {
+                "ingressFrom": [
+                    {"podSelector": {"matchLabels": {"app": "cli"}}, "namespaceSelector": {}}
+                ]
+            }
+        },
+    ],
+)
+def test_invalid_gateway_or_unrestricted_ingress_is_rejected(tmp_path, values):
+    assert render(tmp_path, values).returncode != 0

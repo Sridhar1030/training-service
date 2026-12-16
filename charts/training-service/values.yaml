@@ -1,6 +1,8 @@
 replicaCount: 1
 
 image:
+  # A complete related-image reference (including @sha256) takes precedence.
+  reference: ""
   # Public API service image. No registry credentials are needed for the default.
   repository: quay.io/modh/training-service
   pullPolicy: IfNotPresent
@@ -110,6 +112,20 @@ route:
     enabled: true
     termination: edge
     insecureEdgeTerminationPolicy: Redirect
+
+# The module operator uses the platform's shared Gateway. Standalone DP chart
+# installations retain their existing Route unless explicitly changed.
+gateway:
+  enabled: false
+  name: data-science-gateway
+  namespace: openshift-ingress
+  hostname: ""
+  pathPrefix: /training
+
+networkPolicy:
+  enabled: false
+  # Additional approved pod-based callers for an internal API installation.
+  ingressFrom: []
 
 resources: {}
 

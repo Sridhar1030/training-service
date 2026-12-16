@@ -1,0 +1,10 @@
+apiVersion: components.platform.opendatahub.io/v1beta1
+kind: TrainingService
+metadata:
+  labels:
+    app.kubernetes.io/name: training-service-operator
+    app.kubernetes.io/managed-by: training-service-operator
+  name: default-trainingservice
+spec:
+  appNamespace: opendatahub
+  exposure: Gateway

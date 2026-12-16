@@ -1,0 +1,27 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: training-service-operator-controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "training-service-operator.labels" . | nindent 4 }}
+---
+{{- $role := .Files.Get "files/rbac/role.yaml" | fromYaml }}
+{{- $_ := set $role.metadata "name" (include "training-service-operator.rbacName" .) }}
+{{- $_ := set $role.metadata "labels" (include "training-service-operator.labels" . | fromYaml) }}
+{{ toYaml $role }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "training-service-operator.rbacName" . }}
+  labels:
+    {{- include "training-service-operator.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "training-service-operator.rbacName" . }}
+subjects:
+  - kind: ServiceAccount
+    name: training-service-operator-controller-manager
+    namespace: {{ .Release.Namespace }}

@@ -23,11 +23,11 @@ import (
 
 	fwapi "github.com/opendatahub-io/odh-platform-utilities/framework/api"
 
-	componentsv1alpha1 "github.com/opendatahub-io/training-service/operator/api/v1alpha1"
+	componentsv1beta1 "github.com/opendatahub-io/training-service/operator/api/v1beta1"
 )
 
 func TestAddRemoveFinalizer(t *testing.T) {
-	ts := &componentsv1alpha1.TrainingService{
+	ts := &componentsv1beta1.TrainingService{
 		ObjectMeta: metav1.ObjectMeta{Name: TrainingServiceInstanceName},
 	}
 
@@ -52,7 +52,7 @@ func TestAddRemoveFinalizer(t *testing.T) {
 }
 
 func TestSetCondition(t *testing.T) {
-	ts := &componentsv1alpha1.TrainingService{
+	ts := &componentsv1beta1.TrainingService{
 		ObjectMeta: metav1.ObjectMeta{Name: TrainingServiceInstanceName},
 	}
 

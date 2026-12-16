@@ -4,13 +4,13 @@ FROM registry.access.redhat.com/ubi9/go-toolset:1.26 as builder
 WORKDIR /workspace
 # cache deps before building and copying source so that we don't need to re-download as much
 # and so that source changes don't invalidate our downloaded layer
-COPY go.mod go.sum ./
+COPY operator/go.mod operator/go.sum ./
 RUN go mod download || (sleep 5 && go mod download) || (sleep 10 && go mod download)
 
-# Copy the go source
-COPY cmd/ cmd/
-COPY api/ api/
-COPY internal/ internal/
+# Build from the repository root; package the canonical operand Helm chart.
+COPY operator/cmd/ cmd/
+COPY operator/api/ api/
+COPY operator/internal/ internal/
 
 # Build
 USER root
@@ -21,9 +21,7 @@ FROM registry.access.redhat.com/ubi9/ubi-minimal:9.8
 
 WORKDIR /
 COPY --from=builder /workspace/manager .
-# Operand manifests are baked into the image once deployOperand is
-# implemented (see internal/controller/trainingservice_controller.go).
-# COPY manifests/ /opt/manifests-template/
+COPY charts/training-service/ /opt/charts/training-service/
 USER 65532:65532
 
 ENTRYPOINT ["/manager"]

@@ -237,7 +237,10 @@ async def create_training_job(
     result = await implementation.create_training_job(
         project, create_job_request, token_OpenShiftBearer=token_OpenShiftBearer, request=request
     )
-    response.headers["Location"] = f"/api/v1/projects/{project}/training-jobs/{result.id}"
+    root_path = request.scope.get("root_path", "").rstrip("/")
+    response.headers["Location"] = (
+        f"{root_path}/api/v1/projects/{project}/training-jobs/{result.id}"
+    )
     return result
 
 

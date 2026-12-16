@@ -23,7 +23,7 @@ jobs:
         run: uv python install 3.11
 
       - name: Generate FastAPI server
-        run: make generate-server CONTAINER_RUNTIME=docker
+        run: make generate-server CONTAINER_RUNTIME=podman
 
       - name: Check generated API is current
         run: |
@@ -55,3 +55,30 @@ jobs:
 
       - name: Render Helm manifests
         run: make helm-template
+
+  operator:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: operator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: operator/go.sum
+      - uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5
+        with:
+          version: v3.19.0
+      - name: Lint operator
+        run: make lint
+      - name: Test operator lifecycle and permissions
+        run: make test
+      - name: Build operator
+        run: make build
+      - name: Validate both Helm charts
+        run: make helm-lint
+      - name: Check generated APIs and manifests
+        run: |
+          git diff --exit-code -- api charts/training-service-operator/files
+          test -z "$(git status --porcelain --untracked-files=all -- api charts/training-service-operator/files)"

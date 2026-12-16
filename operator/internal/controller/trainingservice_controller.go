@@ -1,149 +1,219 @@
-/*
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
-*/
-
 package controller
 
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"strings"
 	"time"
 
+	fwapi "github.com/opendatahub-io/odh-platform-utilities/framework/api"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	fwapi "github.com/opendatahub-io/odh-platform-utilities/framework/api"
-
-	componentsv1alpha1 "github.com/opendatahub-io/training-service/operator/api/v1alpha1"
+	components "github.com/opendatahub-io/training-service/operator/api/v1beta1"
 )
 
 const (
-	// TrainingServiceInstanceName is the only permitted instance name,
-	// enforced by CRD validation. The platform operator owns this CR.
-	TrainingServiceInstanceName = "default-trainingservice"
-
-	finalizerName = "components.platform.opendatahub.io/trainingservice-cleanup"
-
-	readyCondition     = fwapi.ConditionTypeReady
-	degradedCondition  = fwapi.ConditionTypeDegraded
-	requeueIntervalSca = 30 * time.Second
+	TrainingServiceInstanceName                     = "default-trainingservice"
+	finalizerName                                   = "components.platform.opendatahub.io/trainingservice-cleanup"
+	readyCondition                                  = fwapi.ConditionTypeReady
+	degradedCondition                               = fwapi.ConditionTypeDegraded
+	provisioningCondition       fwapi.ConditionType = "ProvisioningSucceeded"
+	reconcileInterval                               = 30 * time.Second
 )
 
-// TrainingServiceReconciler reconciles a TrainingService object.
 type TrainingServiceReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	APIReader             client.Reader
+	Scheme                *runtime.Scheme
+	KubeConfig            *rest.Config
+	ChartPath             string
+	ConfigMapName         string
+	OperatorNamespace     string
+	ApplicationsNamespace string
 }
 
 // +kubebuilder:rbac:groups=components.platform.opendatahub.io,resources=trainingservices,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=components.platform.opendatahub.io,resources=trainingservices/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=components.platform.opendatahub.io,resources=trainingservices/finalizers,verbs=update
+// +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=services;serviceaccounts;configmaps,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=namespaces;endpoints,verbs=get
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=networkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=httproutes,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings;clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=authentication.k8s.io,resources=tokenreviews,verbs=create
+// +kubebuilder:rbac:groups=authorization.k8s.io,resources=subjectaccessreviews,verbs=create
+// +kubebuilder:rbac:groups=config.openshift.io,resources=apiservers,verbs=get;list;watch
+// +kubebuilder:rbac:groups=services.platform.opendatahub.io,resources=gatewayconfigs,resourceNames=default-gateway,verbs=get
+// +kubebuilder:rbac:groups=mlflow.opendatahub.io,resources=mlflows,resourceNames=mlflow,verbs=get
+// +kubebuilder:rbac:groups=admissionregistration.k8s.io,resources=mutatingwebhookconfigurations,resourceNames=kueue-mutating-webhook-configuration,verbs=get
+// +kubebuilder:rbac:urls=/apis;/apis/kueue.x-k8s.io/*,verbs=get
 
-// SetupWithManager registers the reconciler with the manager.
 func (r *TrainingServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
-		For(&componentsv1alpha1.TrainingService{}).
-		Named("trainingservice").
-		Complete(r)
+	builder := ctrl.NewControllerManagedBy(mgr).
+		For(&components.TrainingService{}).
+		Owns(&appsv1.Deployment{}).
+		Owns(&corev1.Service{}).
+		Owns(&corev1.ServiceAccount{}).
+		Owns(&networkingv1.NetworkPolicy{}).
+		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(r.configRequests)).
+		Named("trainingservice")
+	// Cluster-only installations do not require Gateway API. Periodic reconcile
+	// also handles APIs installed later and cross-namespace RBAC resources.
+	if _, err := mgr.GetRESTMapper().RESTMapping(gatewayv1.SchemeGroupVersion.WithKind("HTTPRoute").GroupKind(), "v1"); err == nil {
+		builder = builder.Owns(&gatewayv1.HTTPRoute{})
+	}
+	return builder.Complete(r)
 }
 
-// Reconcile drives the TrainingService component towards its desired
-// state. The operand deployment (training-service REST API, service,
-// route and RBAC) is rendered from the manifests shipped with the
-// operator image and applied into spec.appNamespace.
-//
-// SCAFFOLD NOTE: operand deployment is not implemented yet. Until it is,
-// the reconciler reports Ready=False / Degraded=False with
-// OperandDeploymentNotImplemented so the platform status surface stays
-// truthful. The implementation lives in deployOperand below.
-func (r *TrainingServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx).WithValues("trainingservice", req.NamespacedName)
+func (r *TrainingServiceReconciler) configRequests(_ context.Context, obj client.Object) []reconcile.Request {
+	if client.ObjectKeyFromObject(obj) == r.configKey() {
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: TrainingServiceInstanceName}}}
+	}
+	for _, owner := range obj.GetOwnerReferences() {
+		if owner.Kind == "TrainingService" && strings.HasPrefix(owner.APIVersion, components.GroupVersion.Group+"/") && owner.Controller != nil && *owner.Controller {
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: owner.Name}}}
+		}
+	}
+	return nil
+}
 
-	var ts componentsv1alpha1.TrainingService
+func (r *TrainingServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var ts components.TrainingService
 	if err := r.Get(ctx, req.NamespacedName, &ts); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-
-	// Deletion: run operand cleanup before releasing the finalizer.
+	before := ts.DeepCopy()
 	if !ts.DeletionTimestamp.IsZero() {
-		if err := r.cleanupOperand(ctx, &ts); err != nil {
-			return ctrl.Result{}, fmt.Errorf("cleaning up operand: %w", err)
+		done, err := r.prune(ctx, &ts, nil)
+		if err != nil {
+			return r.failed(ctx, before, &ts, "OperandCleanupFailed", err)
+		}
+		if !done {
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
 		if removeFinalizer(&ts) {
 			if err := r.Update(ctx, &ts); err != nil {
 				return ctrl.Result{}, fmt.Errorf("removing finalizer: %w", err)
 			}
 		}
-		logger.Info("TrainingService deleted")
 		return ctrl.Result{}, nil
 	}
-
-	// Ensure the finalizer before any operand resources are created.
 	if addFinalizer(&ts) {
 		if err := r.Update(ctx, &ts); err != nil {
 			return ctrl.Result{}, fmt.Errorf("adding finalizer: %w", err)
 		}
+		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
-
-	if err := r.deployOperand(ctx, &ts); err != nil {
-		setCondition(&ts, degradedCondition, metav1.ConditionTrue, "OperandDeploymentFailed", err.Error())
-		if statusErr := r.Status().Update(ctx, &ts); statusErr != nil {
-			return ctrl.Result{}, fmt.Errorf("updating status: %w", statusErr)
+	cfg, err := r.loadConfig(ctx, &ts)
+	if err != nil {
+		return r.failed(ctx, before, &ts, "ConfigurationUnavailable", err)
+	}
+	objects, version, err := r.renderOperand(&ts, cfg)
+	if err != nil {
+		return r.failed(ctx, before, &ts, "OperandRenderFailed", err)
+	}
+	desired := make([]components.ResourceReference, 0, len(objects))
+	for _, obj := range objects {
+		desired = append(desired, reference(obj))
+	}
+	// Persist inventory before applying anything, including across process crashes.
+	inventory := mergeInventory(ts.Status.Inventory, desired)
+	if !reflect.DeepEqual(ts.Status.Inventory, inventory) {
+		ts.Status.Inventory = inventory
+		return r.progressing(ctx, before, &ts, "Preparing installation resources", false)
+	}
+	if !cfg.gateway {
+		ref := components.ResourceReference{APIVersion: "gateway.networking.k8s.io/v1", Kind: kindHTTPRoute, Name: operandName, Namespace: cfg.namespace}
+		done, err := r.deleteOwned(ctx, &ts, ref)
+		if err != nil {
+			return r.failed(ctx, before, &ts, "ExposureCleanupFailed", err)
 		}
-		// Requeue to retry the operand deployment.
-		return ctrl.Result{RequeueAfter: requeueIntervalSca}, nil
+		if !done {
+			return r.progressing(ctx, before, &ts, "Removing public HTTPRoute before enabling cluster-only access", false)
+		}
 	}
-
-	setCondition(&ts, readyCondition, metav1.ConditionFalse, "OperandDeploymentNotImplemented",
-		"operator scaffold: operand deployment is not implemented yet; see deployOperand")
+	if err := r.applyObjects(ctx, &ts, objects); err != nil {
+		return r.failed(ctx, before, &ts, "OperandDeploymentFailed", err)
+	}
+	done, err := r.prune(ctx, &ts, desired)
+	if err != nil {
+		return r.failed(ctx, before, &ts, "OperandCleanupFailed", err)
+	}
+	if !done {
+		return r.progressing(ctx, before, &ts, "Waiting for obsolete installation resources to be removed", false)
+	}
+	ts.Status.Inventory = desired
+	ready, message, err := operandReady(ctx, r, cfg.namespace)
+	if err != nil {
+		return r.failed(ctx, before, &ts, "OperandReadinessFailed", err)
+	}
+	if !ready {
+		return r.progressing(ctx, before, &ts, message, true)
+	}
+	ready, message, err = r.gatewayReady(ctx, cfg)
+	if err != nil {
+		return r.failed(ctx, before, &ts, "GatewayReadinessFailed", err)
+	}
+	if !ready {
+		return r.progressing(ctx, before, &ts, message, true)
+	}
+	ts.Status.Phase = "Ready"
+	ts.Status.Endpoint = cfg.endpoint()
+	ts.Status.Distribution = &cfg.distribution
+	ts.Status.Releases = []fwapi.ComponentRelease{
+		{Name: "training-service-operator", Version: "0.1.0", RepoURL: "https://github.com/opendatahub-io/training-service"},
+		{Name: operandName, Version: version, RepoURL: "https://github.com/opendatahub-io/training-service"},
+	}
+	setCondition(&ts, provisioningCondition, metav1.ConditionTrue, "ProvisioningComplete", "Operand chart resources applied")
+	setCondition(&ts, readyCondition, metav1.ConditionTrue, "AsExpected", "Training API is available")
 	setCondition(&ts, degradedCondition, metav1.ConditionFalse, "AsExpected", "")
-	if err := r.Status().Update(ctx, &ts); err != nil {
-		return ctrl.Result{}, fmt.Errorf("updating status: %w", err)
+	return r.persistStatus(ctx, before, &ts, reconcileInterval)
+}
+
+func (r *TrainingServiceReconciler) failed(ctx context.Context, before, ts *components.TrainingService, reason string, failure error) (ctrl.Result, error) {
+	ts.Status.Phase, ts.Status.Endpoint = "Failed", ""
+	setCondition(ts, readyCondition, metav1.ConditionFalse, reason, failure.Error())
+	setCondition(ts, provisioningCondition, metav1.ConditionFalse, reason, failure.Error())
+	setCondition(ts, degradedCondition, metav1.ConditionTrue, reason, failure.Error())
+	return r.persistStatus(ctx, before, ts, reconcileInterval)
+}
+
+func (r *TrainingServiceReconciler) progressing(ctx context.Context, before, ts *components.TrainingService, message string, provisioned bool) (ctrl.Result, error) {
+	ts.Status.Phase, ts.Status.Endpoint = "Progressing", ""
+	status := metav1.ConditionFalse
+	if provisioned {
+		status = metav1.ConditionTrue
 	}
-
-	return ctrl.Result{}, nil
+	setCondition(ts, provisioningCondition, status, "OperandDeploymentProgressing", message)
+	setCondition(ts, readyCondition, metav1.ConditionFalse, "OperandDeploymentProgressing", message)
+	setCondition(ts, degradedCondition, metav1.ConditionFalse, "AsExpected", "")
+	return r.persistStatus(ctx, before, ts, 2*time.Second)
 }
 
-// deployOperand applies the training-service operand (REST API
-// deployment, service, route, RBAC) into spec.appNamespace.
-//
-// SCAFFOLD NOTE: this is the seam where operand deployment plugs in.
-// The intended approach, following the odh-trainer-operator pattern:
-// render the manifests from /opt/manifests-template (baked into the
-// operator image from manifests/base) with the container image replaced
-// by the RELATED_IMAGE_TRAINING_SERVICE env var, then apply and own
-// them via server-side apply, watching the Deployment for readiness.
-func (r *TrainingServiceReconciler) deployOperand(ctx context.Context, ts *componentsv1alpha1.TrainingService) error {
-	// TODO(RHAI-19131): implement operand deployment.
-	return nil
+func (r *TrainingServiceReconciler) persistStatus(ctx context.Context, before, ts *components.TrainingService, interval time.Duration) (ctrl.Result, error) {
+	ts.Status.ObservedGeneration = ts.Generation
+	if !reflect.DeepEqual(before.Status, ts.Status) {
+		if err := r.Status().Update(ctx, ts); err != nil {
+			return ctrl.Result{}, fmt.Errorf("updating TrainingService status: %w", err)
+		}
+	}
+	return ctrl.Result{RequeueAfter: interval}, nil
 }
 
-// cleanupOperand removes the operand resources owned by this CR.
-//
-// SCAFFOLD NOTE: with ownerReferences on operand resources, Kubernetes
-// garbage collection does most of the work; this function exists for
-// anything that needs explicit teardown.
-func (r *TrainingServiceReconciler) cleanupOperand(ctx context.Context, ts *componentsv1alpha1.TrainingService) error {
-	// TODO(RHAI-19131): implement operand cleanup if needed beyond GC.
-	return nil
-}
-
-func addFinalizer(ts *componentsv1alpha1.TrainingService) bool {
+func addFinalizer(ts *components.TrainingService) bool {
 	for _, f := range ts.Finalizers {
 		if f == finalizerName {
 			return false
@@ -153,42 +223,32 @@ func addFinalizer(ts *componentsv1alpha1.TrainingService) bool {
 	return true
 }
 
-func removeFinalizer(ts *componentsv1alpha1.TrainingService) bool {
-	kept := ts.Finalizers[:0]
-	removed := false
+func removeFinalizer(ts *components.TrainingService) bool {
+	found := false
+	finalizers := ts.Finalizers[:0]
 	for _, f := range ts.Finalizers {
 		if f == finalizerName {
-			removed = true
+			found = true
 			continue
 		}
-		kept = append(kept, f)
+		finalizers = append(finalizers, f)
 	}
-	ts.Finalizers = kept
-	return removed
+	ts.Finalizers = finalizers
+	return found
 }
 
-func setCondition(ts *componentsv1alpha1.TrainingService, condType fwapi.ConditionType, status metav1.ConditionStatus, reason, message string) {
-	now := time.Now()
-	conditions := ts.GetConditions()
-	for i := range conditions {
-		if conditions[i].Type == string(condType) {
-			if conditions[i].Status == status && conditions[i].Reason == reason && conditions[i].Message == message {
-				return
-			}
-			conditions[i].Status = status
-			conditions[i].Reason = reason
-			conditions[i].Message = message
-			conditions[i].LastTransitionTime = metav1.NewTime(now)
-			ts.SetConditions(conditions)
-			return
+func setCondition(ts *components.TrainingService, kind fwapi.ConditionType, status metav1.ConditionStatus, reason, message string) {
+	for i := range ts.Status.Conditions {
+		condition := &ts.Status.Conditions[i]
+		if condition.Type != string(kind) {
+			continue
 		}
+		if condition.Status != status {
+			condition.LastTransitionTime = metav1.Now()
+		}
+		condition.Status, condition.Reason, condition.Message = status, reason, message
+		condition.ObservedGeneration = ts.Generation
+		return
 	}
-	ts.SetConditions(append(conditions, fwapi.Condition{
-		Type:               string(condType),
-		Status:             status,
-		Reason:             reason,
-		Message:            message,
-		LastTransitionTime: metav1.NewTime(now),
-		ObservedGeneration: ts.Generation,
-	}))
+	ts.Status.Conditions = append(ts.Status.Conditions, fwapi.Condition{Type: string(kind), Status: status, Reason: reason, Message: message, ObservedGeneration: ts.Generation, LastTransitionTime: metav1.Now()})
 }

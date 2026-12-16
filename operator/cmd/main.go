@@ -44,8 +44,10 @@ import (
 	platformlabels "github.com/opendatahub-io/odh-platform-utilities/pkg/metadata/labels"
 
 	componentsv1alpha1 "github.com/opendatahub-io/training-service/operator/api/v1alpha1"
+	componentsv1beta1 "github.com/opendatahub-io/training-service/operator/api/v1beta1"
 	"github.com/opendatahub-io/training-service/operator/internal/controller"
 	operatortls "github.com/opendatahub-io/training-service/operator/internal/tls"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -60,7 +62,9 @@ func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(apiextensionsv1.AddToScheme(scheme))
 
+	utilruntime.Must(componentsv1beta1.AddToScheme(scheme))
 	utilruntime.Must(componentsv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(gatewayv1.Install(scheme))
 	utilruntime.Must(configv1.Install(scheme))
 	// +kubebuilder:scaffold:scheme
 }
@@ -70,6 +74,15 @@ func main() {
 	var metricsCertPath string
 	var probeAddr string
 	var secureMetrics bool
+	var chartPath string
+	var configMapName string
+	var operatorNamespace string
+	flag.StringVar(&chartPath, "operand-chart-path", "/opt/charts/training-service",
+		"Path to the packaged operand Helm chart.")
+	flag.StringVar(&configMapName, "module-configmap", "training-service-operator-config",
+		"Module configuration ConfigMap name.")
+	flag.StringVar(&operatorNamespace, "operator-namespace", os.Getenv("POD_NAMESPACE"),
+		"Namespace containing module configuration.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8443",
 		"The address the metrics endpoint binds to. Use :8443 for HTTPS or :8080 for HTTP.")
 	flag.BoolVar(&secureMetrics, "metrics-secure", true,
@@ -103,6 +116,9 @@ func main() {
 	var cacheNamespaces map[string]cache.Config
 	if appNS := os.Getenv("APPLICATIONS_NAMESPACE"); appNS != "" {
 		cacheNamespaces = map[string]cache.Config{appNS: {}}
+		if operatorNamespace != "" {
+			cacheNamespaces[operatorNamespace] = cache.Config{}
+		}
 		setupLog.Info("scoping cache to applications namespace", "namespace", appNS)
 	}
 
@@ -145,8 +161,14 @@ func main() {
 	defer cancel()
 
 	if err := (&controller.TrainingServiceReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:                mgr.GetClient(),
+		APIReader:             mgr.GetAPIReader(),
+		Scheme:                mgr.GetScheme(),
+		KubeConfig:            restCfg,
+		ChartPath:             chartPath,
+		ConfigMapName:         configMapName,
+		OperatorNamespace:     operatorNamespace,
+		ApplicationsNamespace: os.Getenv("APPLICATIONS_NAMESPACE"),
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "TrainingService")
 		os.Exit(1)

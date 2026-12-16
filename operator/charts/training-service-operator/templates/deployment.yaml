@@ -1,0 +1,93 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: training-service-operator-controller-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "training-service-operator.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: training-service-operator
+  template:
+    metadata:
+      labels:
+        {{- include "training-service-operator.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: training-service-operator-controller-manager
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: manager
+          image: {{ .Values.image | quote }}
+          command: [/manager]
+          args:
+            - --health-probe-bind-address=:8081
+            - --zap-log-level=info
+            {{- if .Values.metrics.enabled }}
+            - --metrics-bind-address=:8443
+            - --metrics-secure=true
+            - --metrics-cert-path=/etc/tls/metrics
+            {{- else }}
+            - --metrics-bind-address=0
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- with .Values.applicationsNamespace }}
+            - name: APPLICATIONS_NAMESPACE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.relatedImages.service }}
+            - name: RELATED_IMAGE_ODH_TRAINING_SERVICE_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.relatedImages.trainingRuntime }}
+            - name: RELATED_IMAGE_ODH_TRAINING_RUNTIME_IMAGE
+              value: {{ . | quote }}
+            {{- end }}
+          ports:
+            - name: health
+              containerPort: 8081
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: 8443
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.metrics.enabled }}
+            - name: metrics-certs
+              mountPath: /etc/tls/metrics
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        {{- if .Values.metrics.enabled }}
+        - name: metrics-certs
+          secret:
+            secretName: {{ .Values.metrics.servingCertSecret }}
+            optional: true
+        {{- end }}
