@@ -326,6 +326,7 @@ class LiveAPI:
         path = f"{self.jobs}/{job_id}"
         deadline = time.monotonic() + timeout
         deleted_status = None
+        first_attempt = True
         while True:
             response = self.request("GET", path, expected=(200, 404))
             if response.status_code == 404:
@@ -337,7 +338,9 @@ class LiveAPI:
                     pytrace=False,
                 )
             status = detail.get("status")
-            if deleted_status is None and time.monotonic() < deadline:
+            # A zero timeout allows the initial DELETE, but no retries.
+            if deleted_status is None and (first_attempt or time.monotonic() < deadline):
+                first_attempt = False
                 deleted = self.request("DELETE", path, expected=(204, 404, 409, 503))
                 if deleted.status_code in (204, 404):
                     deleted_status = deleted.status_code
