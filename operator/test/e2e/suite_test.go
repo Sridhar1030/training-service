@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,7 +50,42 @@ func inspect(t *testing.T, c *support.Cluster) *installation {
 	var cm core.ConfigMap
 	gomega.NewWithT(t).Expect(c.Read(t.Context(), c.OperatorNS, "training-service-operator-config", &cm)).
 		To(gomega.Succeed())
-	return &installation{c, cr, d, cm.Data}
+	return &installation{c, cr, d, expectedConfig(cm.Data)}
+}
+
+// The controller accepts sparse ConfigMaps. Mirror loadConfig and the operand
+// chart's image defaults without requiring the bootstrap chart to set every key.
+func expectedConfig(data map[string]string) map[string]string {
+	cfg := map[string]string{
+		"distribution.name":     "Standalone",
+		"distribution.version":  "0.1.0",
+		"gateway.name":          "data-science-gateway",
+		"gateway.namespace":     "openshift-ingress",
+		"gateway.pathPrefix":    "/training",
+		"service.image":         "quay.io/modh/training-service:0.1.0",
+		"trainingRuntime.image": "quay.io/modh/ray:2.58.0-py312-cu130-th0112",
+	}
+	for key, value := range data {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			cfg[key] = trimmed
+		}
+	}
+	return cfg
+}
+
+func TestExpectedConfig(t *testing.T) {
+	cfg := expectedConfig(map[string]string{
+		"gateway.domain":       " gateway.example ",
+		"gateway.pathPrefix":   "  ",
+		"distribution.version": " 3.7 ",
+	})
+	g := gomega.NewWithT(t)
+	g.Expect(cfg["distribution.name"]).To(gomega.Equal("Standalone"))
+	g.Expect(cfg["distribution.version"]).To(gomega.Equal("3.7"))
+	g.Expect(cfg["gateway.domain"]).To(gomega.Equal("gateway.example"))
+	g.Expect(cfg["gateway.pathPrefix"]).To(gomega.Equal("/training"))
+	g.Expect(cfg["gateway.name"]).To(gomega.Equal("data-science-gateway"))
+	g.Expect(cfg["gateway.namespace"]).To(gomega.Equal("openshift-ingress"))
 }
 
 // Only send unauthenticated readiness probes. The Python suite handles scoped credentials.

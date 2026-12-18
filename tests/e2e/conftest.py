@@ -337,15 +337,19 @@ class LiveAPI:
                     pytrace=False,
                 )
             status = detail.get("status")
-            if deleted_status is None:
-                deleted = self.request("DELETE", path, expected=(204, 404, 409))
-                if deleted.status_code == 409 and self.object(deleted).get("code") != "conflict":
-                    pytest.fail(
-                        "Cleanup refused: DELETE rejected for a non-retryable reason",
-                        pytrace=False,
-                    )
-                if deleted.status_code != 409:
+            if deleted_status is None and time.monotonic() < deadline:
+                deleted = self.request("DELETE", path, expected=(204, 404, 409, 503))
+                if deleted.status_code in (204, 404):
                     deleted_status = deleted.status_code
+                else:
+                    # MLflow keeps the finalizer until a subsequent DELETE succeeds.
+                    # Recheck ownership on the next iteration before retrying.
+                    retryable = {409: "conflict", 503: "metrics_unavailable"}
+                    if self.object(deleted).get("code") != retryable[deleted.status_code]:
+                        pytest.fail(
+                            "Cleanup refused: DELETE rejected for a non-retryable reason",
+                            pytrace=False,
+                        )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 pytest.fail(

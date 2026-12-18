@@ -91,3 +91,39 @@ def test_unbound_fixture_cleanup_after_failure():
         core.delete_namespaced_persistent_volume_claim.call_args.kwargs["body"].preconditions.uid
         == "owned"
     )
+
+
+def test_cleanup_retries_mlflow_finalization(monkeypatch):
+    monkeypatch.setattr("tests.e2e.conftest.POLL_SECONDS", 0)
+    payload = {"name": "owned"}
+    detail = httpx.Response(200, json={"submission": payload})
+    api = LiveAPI(None, "team")
+    api.request = Mock(
+        side_effect=[
+            detail,
+            httpx.Response(503, json={"code": "metrics_unavailable"}),
+            detail,
+            httpx.Response(204),
+            httpx.Response(404),
+        ]
+    )
+    assert api.cleanup("owned", 5, payload) == 204
+    assert [c.args[0] for c in api.request.call_args_list] == [
+        "GET",
+        "DELETE",
+        "GET",
+        "DELETE",
+        "GET",
+    ]
+
+
+def test_cleanup_does_not_retry_unrelated_503():
+    api = LiveAPI(None, "team")
+    api.request = Mock(
+        side_effect=[
+            httpx.Response(200, json={"submission": {"name": "owned"}}),
+            httpx.Response(503, json={"code": "authorization_unavailable"}),
+        ]
+    )
+    with pytest.raises(pytest.fail.Exception, match="non-retryable"):
+        api.cleanup("owned", 5, {"name": "owned"})
