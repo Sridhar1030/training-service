@@ -137,7 +137,7 @@ func TestDisposableResourceReconciliation(t *testing.T) {
 	next := inspect(t, i.Cluster)
 	g.Expect(next.cr.UID).To(Equal(i.cr.UID))
 	g.Expect(next.cr.Spec.Service).To(HaveLen(1))
-	checkResources(t, next)
+	next.checkResources(t)
 }
 
 func TestDisposableFailureRecovery(t *testing.T) {

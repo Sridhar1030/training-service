@@ -42,15 +42,6 @@ type installation struct {
 	config     map[string]string
 }
 
-func installed(t *testing.T) *installation {
-	t.Helper()
-	if os.Getenv("TRAINING_SERVICE_E2E_MODE") != "installed" {
-		t.Skip("use make test-e2e-operator")
-	}
-	c := support.Connect(t, false)
-	return inspect(t, c)
-}
-
 func inspect(t *testing.T, c *support.Cluster) *installation {
 	t.Helper()
 	cr := c.WaitReady(t)

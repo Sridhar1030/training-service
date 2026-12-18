@@ -37,8 +37,20 @@ import (
 
 const rootPath = "TRAINING_SERVICE_ROOT_PATH"
 
-func TestOperatorReadiness(t *testing.T) {
-	i := installed(t)
+func TestFoundation(t *testing.T) {
+	if os.Getenv("TRAINING_SERVICE_E2E_MODE") != "installed" {
+		t.Skip("use make test-e2e-operator")
+	}
+	// These read-only cases share one ready installation and never depend on each other.
+	i := inspect(t, support.Connect(t, false))
+	t.Run("OperatorReadiness", i.checkOperatorReadiness)
+	t.Run("ConfiguredImages", i.checkConfiguredImages)
+	t.Run("InventoryOwnershipAndRBAC", i.checkInventoryOwnershipAndRBAC)
+	t.Run("ResourceProjection", i.checkResources)
+	t.Run("PublishedEndpoint", i.checkPublishedEndpoint)
+}
+
+func (i *installation) checkOperatorReadiness(t *testing.T) {
 	g := NewWithT(t)
 	g.Expect(i.cr.Status.Distribution).NotTo(BeNil())
 	g.Expect(i.cr.Status.Distribution.Name).To(Equal(i.config["distribution.name"]))
@@ -47,8 +59,7 @@ func TestOperatorReadiness(t *testing.T) {
 	g.Expect(i.deployment.Spec.Template.Spec.ServiceAccountName).To(Equal(support.Name))
 }
 
-func TestConfiguredImages(t *testing.T) {
-	i := installed(t)
+func (i *installation) checkConfiguredImages(t *testing.T) {
 	g := NewWithT(t)
 	manager := i.ManagerContainer
 	g.Expect(manager.Image).NotTo(BeEmpty())
@@ -75,8 +86,7 @@ func object(ref api.ResourceReference) *unstructured.Unstructured {
 	return obj
 }
 
-func TestInventoryOwnershipAndRBAC(t *testing.T) {
-	i := installed(t)
+func (i *installation) checkInventoryOwnershipAndRBAC(t *testing.T) {
 	g := NewWithT(t)
 	auth := support.Name + "-" + i.AppNS + "-auth-reviews"
 	found := make([]string, 0, len(i.cr.Status.Inventory))
@@ -99,11 +109,7 @@ func TestInventoryOwnershipAndRBAC(t *testing.T) {
 		Kind: "ServiceAccount", Name: support.Name, Namespace: i.AppNS}))
 }
 
-func TestResourceProjection(t *testing.T) {
-	checkResources(t, installed(t))
-}
-
-func checkResources(t *testing.T, i *installation) {
+func (i *installation) checkResources(t *testing.T) {
 	t.Helper()
 	ctr := support.Container(t, i.deployment.Spec.Template.Spec.Containers, support.Name)
 	requests := core.ResourceList{core.ResourceCPU: resource.MustParse("100m"),
@@ -131,8 +137,7 @@ func checkResources(t *testing.T, i *installation) {
 	}
 }
 
-func TestPublishedEndpoint(t *testing.T) {
-	i := installed(t)
+func (i *installation) checkPublishedEndpoint(t *testing.T) {
 	checkExposure(t, i)
 	probe(t, cmp.Or(os.Getenv("TRAINING_SERVICE_URL"), i.cr.Status.Endpoint))
 }

@@ -44,7 +44,7 @@ make -C operator test-e2e
 # Run either suite or select a single case:
 make -C operator test-e2e-operator
 make -C operator test-e2e-api
-make -C operator test-e2e-operator GO_E2E_ARGS='-run ^TestConfiguredImages$'
+make -C operator test-e2e-operator GO_E2E_ARGS='-run TestFoundation/ConfiguredImages'
 make -C operator test-e2e-api E2E_ARGS='tests/e2e/test_submissions.py::test_submission[lora_sft]'
 ```
 
