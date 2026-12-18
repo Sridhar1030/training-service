@@ -13,7 +13,14 @@ import httpx
 import pytest
 
 from tests.e2e.algorithms import NEW_ALGORITHMS, algorithm_workload
-from tests.e2e.support import PROFILES, api_token, namespace, workload
+from tests.e2e.support import (
+    PROFILES,
+    api_token,
+    namespace,
+    operator_endpoint,
+    service_url,
+    workload,
+)
 
 TERMINAL = {"SUCCEEDED", "FAILED", "STOPPED"}
 STATUSES = TERMINAL | {"PENDING", "RUNNING"}
@@ -24,6 +31,11 @@ FAILURES = []
 
 def pytest_addoption(parser):
     group = parser.getgroup("live Training Service")
+    group.addoption(
+        "--operator-api",
+        action="store_true",
+        help="Use the installed TrainingService endpoint and an explicit scoped token.",
+    )
     group.addoption("--job-file", help="Opt into real training using this JSON request file.")
     group.addoption(
         "--remote-fixtures-file",
@@ -94,6 +106,14 @@ def pytest_configure(config):
     FAILURES.clear()
     if config.option.collectonly:
         return
+    if config.getoption("operator_api"):
+        if not os.getenv("TRAINING_SERVICE_TOKEN", "").strip():
+            raise pytest.UsageError("--operator-api requires a scoped TRAINING_SERVICE_TOKEN")
+        if not os.getenv("TRAINING_SERVICE_URL"):
+            try:
+                os.environ["TRAINING_SERVICE_URL"] = operator_endpoint()
+            except ValueError as error:
+                raise pytest.UsageError(str(error)) from None
     missing = [
         name
         for name in ("TRAINING_SERVICE_URL", "TRAINING_SERVICE_PROJECT")
@@ -220,7 +240,13 @@ class LiveAPI:
         self.project = project
         self.jobs = f"/api/v1/projects/{project}/training-jobs"
 
+    def public_path(self, path):
+        return self.client.base_url.path.rstrip("/") + path
+
     def request(self, method, path, expected=200, authenticated=True, **kwargs):
+        # Reject absolute or traversing links from discovery responses.
+        if not path.startswith("/") or path.startswith("//") or ".." in path or "\\" in path:
+            pytest.fail("Expected a service-relative API path", pytrace=False)
         try:
             request = self.client.build_request(method, path, **kwargs)
             if not authenticated:
@@ -299,11 +325,11 @@ class LiveAPI:
         """Delete only this run's unique job after checking its exact submission."""
         path = f"{self.jobs}/{job_id}"
         deadline = time.monotonic() + timeout
-        deleting = False
+        deleted_status = None
         while True:
             response = self.request("GET", path, expected=(200, 404))
             if response.status_code == 404:
-                return
+                return deleted_status
             detail = self.object(response)
             if detail.get("submission") != expected_submission:
                 pytest.fail(
@@ -311,14 +337,15 @@ class LiveAPI:
                     pytrace=False,
                 )
             status = detail.get("status")
-            if not deleting:
+            if deleted_status is None:
                 deleted = self.request("DELETE", path, expected=(204, 404, 409))
                 if deleted.status_code == 409 and self.object(deleted).get("code") != "conflict":
                     pytest.fail(
                         "Cleanup refused: DELETE rejected for a non-retryable reason",
                         pytrace=False,
                     )
-                deleting = deleted.status_code in {204, 404}
+                if deleted.status_code != 409:
+                    deleted_status = deleted.status_code
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 pytest.fail(
@@ -333,20 +360,9 @@ class LiveAPI:
 def api(pytestconfig):
     project = _project(os.environ["TRAINING_SERVICE_PROJECT"].strip())
     try:
-        origin = httpx.URL(os.environ["TRAINING_SERVICE_URL"].strip())
-    except httpx.InvalidURL:
-        raise pytest.UsageError("TRAINING_SERVICE_URL must be a service origin URL") from None
-    if (
-        not origin.host
-        or origin.userinfo
-        or origin.query
-        or origin.fragment
-        or origin.path != "/"
-        or origin.scheme not in {"http", "https"}
-    ):
-        raise pytest.UsageError("Use the service origin, without credentials or /api/v1")
-    if origin.scheme == "http" and origin.host not in {"localhost", "127.0.0.1", "::1"}:
-        raise pytest.UsageError("Bearer tokens require HTTPS, except for loopback port-forwarding")
+        origin = service_url(os.environ["TRAINING_SERVICE_URL"])
+    except ValueError as error:
+        raise pytest.UsageError(str(error)) from None
     ca_bundle = os.getenv("TRAINING_SERVICE_CA_BUNDLE") or None
     try:
         tls = ssl.create_default_context(cafile=ca_bundle)

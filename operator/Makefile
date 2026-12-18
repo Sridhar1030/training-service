@@ -52,6 +52,28 @@ vet: ## Run go vet against code.
 test: manifests generate fmt vet setup-envtest ## Run tests.
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) --bin-dir $(LOCALBIN) -p path)" go test $$(go list ./... | grep -v /e2e | grep -v '/cmd$$' | grep -v '/test/') -coverprofile cover.out
 
+##@ Live E2E
+UV ?= uv
+E2E_ARGS ?= tests/e2e/test_service.py::test_list_jobs tests/e2e/test_service.py::test_bearer_token_required \
+ tests/e2e/test_algorithm_discovery.py::test_compact_catalog_matches_configured_runtime \
+ tests/e2e/test_queues.py::test_queue_discovery tests/e2e/test_submissions.py
+GO_E2E_ARGS ?=
+
+.PHONY: test-e2e test-e2e-operator test-e2e-api test-e2e-disposable test-e2e-upgrade-pre test-e2e-upgrade-post
+test-e2e: test-e2e-operator test-e2e-api ## Verify installed RHOAI foundation and submission API.
+
+test-e2e-operator: ## Read-only checks of the installed module.
+	TRAINING_SERVICE_E2E_MODE=installed go test ./test/e2e -v -count=1 -timeout 30m $(GO_E2E_ARGS)
+
+test-e2e-api: ## Run existing pytest cases directly against the published endpoint.
+	cd .. && $(UV) run --locked pytest --operator-api $(E2E_ARGS)
+
+test-e2e-disposable: ## Destructive: standalone operator without a platform-managed singleton only.
+	TRAINING_SERVICE_E2E_MODE=disposable go test ./test/e2e -v -count=1 -timeout 60m $(GO_E2E_ARGS)
+
+test-e2e-upgrade-pre test-e2e-upgrade-post: test-e2e-upgrade-%: ## Read-only upgrade checks.
+	TRAINING_SERVICE_E2E_MODE=$* go test ./test/e2e/upgrade/$* -v -count=1 -timeout 15m
+
 .PHONY: lint
 lint: golangci-lint ## Run golangci-lint linter
 	$(GOLANGCI_LINT) run

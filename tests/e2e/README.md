@@ -1,5 +1,8 @@
 # Live Training Service E2E
 
+For an existing RHOAI installation, start with the [operator E2E guide](../../operator/test/README.md).
+Its API target runs a subset of these tests without installing Helm or running training.
+
 These tests call a real HTTP deployment, not TestClient or a mocked backend.
 Manually invoked automation, not Jenkins/CI; `make test` and `make check` remain
 unit-only. See [coverage/gaps](coverage.md) and [examples](examples/).
@@ -423,7 +426,7 @@ export TRAINING_SERVICE_PROJECT=YOUR_TEST_PROJECT
 make test-e2e
 ```
 
-Use an origin **without `/api/v1`**. TLS verification is mandatory; HTTP only on
+Keep the Gateway path (e.g. `/training`) but omit `/api/v1`. TLS verification is mandatory; HTTP only on
 loopback port-forwarding. Redirects and environment HTTP proxies are disabled.
 POST is **never automatically retried**. For complete training checks:
 

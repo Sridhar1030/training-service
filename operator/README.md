@@ -6,6 +6,9 @@ Kubernetes server-side apply, and reports availability through the singleton
 `TrainingService/default-trainingservice`. It does not create Helm releases or
 need a Helm executable at runtime.
 
+See [installed operator E2E tests](test/README.md) for prerequisites, individual cases,
+disposable-cluster lifecycle tests and upgrade checks.
+
 Both packaging layers use Helm:
 
 - `charts/training-service-operator`: CRD, operator Deployment, RBAC, configuration,

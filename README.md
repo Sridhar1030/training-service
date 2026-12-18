@@ -67,7 +67,7 @@ belongs in `src/training_service/`.
 
 See [API generation](docs/api/README.md), [job operations](docs/job-operations.md),
 [algorithm discovery](docs/algorithm-discovery.md), [architecture](docs/architecture.md),
-and [live E2E tests](tests/e2e/README.md).
+[live API tests](tests/e2e/README.md) and [installed operator E2E tests](operator/test/README.md).
 
 ### Build and publish
 

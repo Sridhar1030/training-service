@@ -230,7 +230,7 @@ def lifecycle(api, training_job, pytestconfig, observer, executor):
     if "queue_name" in payload:
         assert receipt.get("queue_name") == payload["queue_name"]
     # Never follow a server-supplied URL with the bearer token.
-    assert response.headers.get("location") == path
+    assert response.headers.get("location") == api.public_path(path)
 
     detail = api.object(api.request("GET", path))
     observe(observer, job_id)

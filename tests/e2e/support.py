@@ -8,8 +8,59 @@ from copy import deepcopy
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+import httpx
+
 PROFILES = ("no-kueue", "with-kueue", "default-queue", "unqueued-opt-out")
 REMOTE_SOURCES = ("s3", "hf")
+
+
+def service_url(value):
+    """Preserve the Gateway prefix but never send a bearer credential over plain HTTP."""
+    try:
+        origin = httpx.URL(value)
+    except (httpx.InvalidURL, ValueError):
+        raise ValueError("Invalid Training Service URL") from None
+    if (
+        not origin.host
+        or origin.userinfo
+        or "@" in urlsplit(value).netloc
+        or any(ch in value for ch in ("?", "#", "\\", "%"))
+        or any(ch.isspace() for ch in value)
+        or ".." in value
+        or "/./" in value
+        or "//" in origin.path
+        or origin.path.rstrip("/").endswith("/api/v1")
+        or origin.scheme not in {"http", "https"}
+    ):
+        raise ValueError("Use the service URL including the Gateway prefix, without /api/v1")
+    if origin.scheme == "http" and origin.host not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("Bearer tokens require HTTPS, except for loopback port-forwarding")
+    return origin
+
+
+def operator_endpoint():
+    from kubernetes import client
+    from kubernetes.client.exceptions import ApiException
+
+    from tests.e2e.registry import kubeconfig_client
+
+    try:
+        with kubeconfig_client() as observer:
+            cr = client.CustomObjectsApi(observer).get_cluster_custom_object(
+                "components.platform.opendatahub.io",
+                "v1beta1",
+                "trainingservices",
+                "default-trainingservice",
+                _request_timeout=15,
+            )
+    except ApiException as error:
+        raise ValueError(
+            f"GET TrainingService/default-trainingservice: HTTP {error.status}"
+        ) from None
+    endpoint = cr.get("status", {}).get("endpoint")
+    if not endpoint:
+        raise ValueError("TrainingService/default-trainingservice has no status.endpoint")
+    return endpoint
 
 
 def api_token():
